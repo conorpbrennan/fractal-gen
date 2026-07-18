@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>fractal-gen</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #000;
+      }
+      /* winit appends its own canvas to <body>; make it fill the viewport. */
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        touch-action: none;
+      }
+      #boot {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #888;
+        font: 14px/1.4 system-ui, sans-serif;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="boot">Loading fractal-gen (WebGPU)...</div>
+    <script type="module">
+      import init from "./pkg/fractal_gen.js";
+
+      // The wasm module's `#[wasm_bindgen(start)]` entry (`start`) runs
+      // automatically once init resolves; it creates the canvas and drives the
+      // winit event loop via requestAnimationFrame.
+      init()
+        .then(() => {
+          const boot = document.getElementById("boot");
+          if (boot) boot.remove();
+        })
+        .catch((err) => {
+          const boot = document.getElementById("boot");
+          if (boot) {
+            boot.textContent =
+              "Failed to start. This build requires a WebGPU-capable browser " +
+              "(Chrome/Edge 113+, or Firefox with WebGPU enabled). " + err;
+          }
+          console.error(err);
+        });
+    </script>
+  </body>
+</html>
