@@ -8,8 +8,14 @@
 
 ## Files involved
 
-<!-- populated on commit -->
+
+- src/app.rs
+- src/bin/snapshot.rs
+- src/color.rs
 
 ## History
 
-<!-- populated on commit -->
+- 2026-07-19 `30f3e91` — Add Sekino coloring schemes as builtin palettes
+  - src/app.rs
+  - src/bin/snapshot.rs
+  - src/color.rs
