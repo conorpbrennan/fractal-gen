@@ -36,7 +36,8 @@ struct Uniforms {
     sa_b_m: vec4<f32>,
     sa_c_m: vec4<f32>,
     sa_exp0: vec4<i32>,     // (a_re_e, a_im_e, b_re_e, b_im_e)
-    sa_exp1: vec4<i32>,     // (c_re_e, c_im_e, n_skip, pad)
+    sa_exp1: vec4<i32>,     // (c_re_e, c_im_e, n_skip, debug_flags)
+    center_df: vec4<f32>,   // view centre C as df complex (re_hi, re_lo, im_hi, im_lo); Magnet only
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -1494,6 +1495,131 @@ fn solve_perturb_poly(dc: FEC) -> vec4<f32> {
     return vec4<f32>(smooth_mu(n - 1u, m2, 3.0), 0.0, gflag, 0.0);
 }
 
+// Tier B: Nova / relaxed Newton z -> z - (z^3-1)/(3 z^2) + c (FORMULAS.md Tier 3),
+// z_0 = 1, in floatexp perturbation. z = Z_n + d; the correction telescopes
+// ((z^3-1)/z^2 = z - 1/z^2, 1/Z^2 - 1/z^2 = d(2Z+d)/(Z^2 z^2)) to the
+// cancellation-stable delta
+//   d' = (2/3) d + dc - (1/3) d (2Z + d) / (Z^2 z^2)
+// needing only the reference Z_n (no second buffer, no rebasing: a convergence
+// map's reference sits at its fixed-point tail, so n never outruns ref_len). The
+// pole guard is on the TRUE denominator 3 z^2 (a pole-preimage pixel renders
+// black, matching the direct tier). The convergence step z_{n+1}-z_n is formed
+// as (Z_{n+1}-Z_n) + (d_{n+1}-d_n) -- reference and delta tracked apart -- so the
+// tiny step keeps its bits instead of being swamped by the O(1) fixed point. mu,
+// d2_prev bookkeeping and the root/sub-count encoding mirror solve_direct_nova.
+fn solve_perturb_nova(dc: FEC) -> vec4<f32> {
+    let max_i = u32(u.max_iter);
+    let ref_len = u32(u.ref_len);
+    let glitch_report = (u.sa_exp1.w & 2) != 0;
+    let c23 = fe_from_f32(2.0 / 3.0);
+    let c13 = fe_from_f32(1.0 / 3.0);
+    let f2 = fe_from_f32(2.0);
+    let f3 = fe_from_f32(3.0);
+    var d = fec_zero();
+    var n: u32 = 0u;
+    var d2_prev: f32 = 1.0e30;
+    var d2: f32 = 0.0;
+    var converged = false;
+    var glitched = false;
+    var zconv = fec_zero();
+    loop {
+        if (n >= max_i) { break; }
+        let zref = ref_fec(n);                       // Z_n
+        let z = fec_add(zref, d);                     // z_n = Z_n + d
+        let z2 = fec_mul(z, z);
+        let den = fec_scale(f3, z2);                  // true denominator 3 z^2
+        if (fe_to_f32(fec_abs2(den)) < RAT_POLE_EPS2) { glitched = true; break; }
+        // d' = (2/3) d + dc - (1/3) d (2Z + d) / (Z^2 z^2).
+        let zref2 = fec_mul(zref, zref);
+        let two_z_d = fec_add(fec_scale(f2, zref), d);
+        let ratio = fec_div(fec_mul(d, two_z_d), fec_mul(zref2, z2));
+        let d_new = fec_sub(fec_add(fec_scale(c23, d), dc), fec_scale(c13, ratio));
+        // Convergence step = (Z_{n+1}-Z_n) + (d_{n+1}-d_n), tracked apart.
+        let znext = ref_fec(min(n + 1u, ref_len - 1u));
+        let step = fec_add(fec_sub(znext, zref), fec_sub(d_new, d));
+        d2 = fe_to_f32(fec_abs2(step));
+        d = d_new;
+        let z_new = fec_add(znext, d);                // z_{n+1}
+        if (d2 < RAT_CONV_EPS2) { converged = true; zconv = z_new; break; }
+        if (fe_to_f32(fec_abs2(z_new)) > u.bailout2) { break; } // divergence -> black
+        d2_prev = d2;
+        n = n + 1u;
+    }
+    let gflag = select(0.0, 1.0, glitched && glitch_report);
+    if (!converged) {
+        return vec4<f32>(MU_INTERIOR, 0.0, gflag, 0.0);
+    }
+    let frac = conv_frac(d2_prev, d2, RAT_CONV_EPS2);
+    let smooth_n = max(0.0, f32(n) - 1.0 + frac);
+    let sub = smooth_n / (smooth_n + NOVA_SQUASH_K);
+    // Nearest cube root of unity by angle: roots at 0, +-2pi/3 -> {0, 1, 2}.
+    let kf = round(fec_arg(zconv) / (6.283185307179586 / 3.0));
+    let k = kf - floor(kf / 3.0) * 3.0;
+    return vec4<f32>(k + sub, 0.0, gflag, 0.0);
+}
+
+// Tier B: Magnet I z -> ((z^2 + c - 1)/(2 z + c - 2))^2 (FORMULAS.md Tier 3),
+// z_0 = 0, in floatexp perturbation. c sits nonlinearly inside the map, so the
+// view centre C rides in as a double-float uniform (u.center_df). With the O(1)
+// reference quantities N_Z = Z^2+C-1, D_Z = 2Z+C-2, R_Z = N_Z/D_Z (all well
+// conditioned -- the reference orbit truncates before any centre pole):
+//   dN = 2 Z d + d^2 + dc ,  dD = 2 d + dc
+//   dR = (dN - R_Z dD) / (D_Z + dD) ,  d' = dR (2 R_Z + dR)
+// Pole guard on the TRUE denominator D_Z + dD = 2 z + c - 2. Magnet is a
+// convergence-or-escape map: the reference may escape (finite ref_len), handled
+// like the escape maps; converged pixels colour by smooth convergence count,
+// escaped by smooth_mu(base 2). Bookkeeping mirrors solve_direct_magnet.
+fn solve_perturb_magnet(dc: FEC) -> vec4<f32> {
+    let max_i = u32(u.max_iter);
+    let ref_len = u32(u.ref_len);
+    let glitch_report = (u.sa_exp1.w & 2) != 0;
+    let cc = FEC(fe_from_df(u.center_df.xy), fe_from_df(u.center_df.zw)); // C
+    let one = fec_one();
+    let ctwo = FEC(fe_from_f32(2.0), fe_zero());
+    let f2 = fe_from_f32(2.0);
+    var d = fec_zero();
+    var n: u32 = 0u;
+    var d2_prev: f32 = 1.0e30;
+    var d2: f32 = 0.0;
+    var m2: f32 = 0.0;
+    var converged = false;
+    var escaped = false;
+    var glitched = false;
+    loop {
+        if (n >= max_i) { break; }
+        let zref = ref_fec(n);                       // Z_n
+        let zref2 = fec_mul(zref, zref);
+        let n_z = fec_sub(fec_add(zref2, cc), one);  // N_Z = Z^2 + C - 1
+        let d_z = fec_sub(fec_add(fec_scale(f2, zref), cc), ctwo); // D_Z = 2Z + C - 2
+        let dn = fec_add(fec_add(fec_mul(fec_scale(f2, zref), d), fec_mul(d, d)), dc);
+        let dd = fec_add(fec_scale(f2, d), dc);
+        let true_den = fec_add(d_z, dd);             // 2 z + c - 2
+        if (fe_to_f32(fec_abs2(true_den)) < RAT_POLE_EPS2) { glitched = true; break; }
+        let r_z = fec_div(n_z, d_z);                 // reference guaranteed non-pole
+        let dr = fec_div(fec_sub(dn, fec_mul(r_z, dd)), true_den);
+        let d_new = fec_mul(dr, fec_add(fec_scale(f2, r_z), dr)); // d' = dR (2 R_Z + dR)
+        let znext = ref_fec(min(n + 1u, ref_len - 1u));
+        let step = fec_add(fec_sub(znext, zref), fec_sub(d_new, d));
+        d2 = fe_to_f32(fec_abs2(step));
+        d = d_new;
+        let z_new = fec_add(znext, d);
+        m2 = fe_to_f32(fec_abs2(z_new));
+        if (d2 < RAT_CONV_EPS2) { converged = true; break; }
+        if (m2 > u.bailout2) { escaped = true; break; }
+        d2_prev = d2;
+        n = n + 1u;
+    }
+    let gflag = select(0.0, 1.0, glitched && glitch_report);
+    if (converged) {
+        let frac = conv_frac(d2_prev, d2, RAT_CONV_EPS2);
+        return vec4<f32>(max(0.0, f32(n) - 1.0 + frac), 0.0, gflag, 0.0);
+    }
+    if (escaped) {
+        return vec4<f32>(smooth_mu(n, m2, 2.0), 0.0, gflag, 0.0);
+    }
+    return vec4<f32>(MU_INTERIOR, 0.0, gflag, 0.0);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Pixel -> offset from viewport centre. frag pos origin is top-left; flip y
@@ -1522,6 +1648,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Tier 2 maps (FORMULAS.md) take their dedicated deep-zoom kernels.
     if (u.formula == 7u) { return solve_perturb_phoenix(FEC(dc_re, dc_im)); }
     if (u.formula == 8u) { return solve_perturb_poly(FEC(dc_re, dc_im)); }
+    // Tier 3 rational maps (FORMULAS.md): deep-zoom root-convergence perturbation.
+    if (u.formula == 9u) { return solve_perturb_nova(FEC(dc_re, dc_im)); }
+    if (u.formula == 10u) { return solve_perturb_magnet(FEC(dc_re, dc_im)); }
     // Abs-fold formulas (FORMULAS.md Tier 1) take the dedicated folded kernel.
     if (u.formula != 0u) {
         return solve_perturb_absquad(FEC(dc_re, dc_im), scale_fe);

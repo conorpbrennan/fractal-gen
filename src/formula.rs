@@ -168,15 +168,14 @@ impl Formula {
     }
 
     /// True when the map has a deep-zoom (perturbation, tier B) GPU kernel. All
-    /// Tier 1-2 maps do; the Tier 3 rational maps (Nova, Magnet) are direct-tier
-    /// only -- they have no perturbation kernel, so callers must force them onto
-    /// tier A at every zoom (rather than falling through to the abs-fold tier-B
-    /// kernel, which would iterate the wrong map). See FORMULAS.md "Tier 3".
+    /// Tier 1-3 maps do -- the Tier 3 rational maps (Nova, Magnet) gained
+    /// oracle-validated convergence-perturbation kernels (solve_perturb_nova /
+    /// solve_perturb_magnet). The Tier 4 transcendental maps (SinZ, ExpZ) remain
+    /// direct-tier only -- they have no perturbation kernel, so callers must
+    /// force them onto tier A at every zoom (rather than falling through to the
+    /// abs-fold tier-B kernel, which would iterate the wrong map). See FORMULAS.md.
     pub fn has_deep_zoom(self) -> bool {
-        !matches!(
-            self,
-            Formula::Nova | Formula::Magnet | Formula::SinZ | Formula::ExpZ
-        )
+        !matches!(self, Formula::SinZ | Formula::ExpZ)
     }
 
     /// Display label for the UI / diagnostics.
@@ -272,21 +271,19 @@ mod tests {
     }
 
     #[test]
-    fn tier3_rational_maps_are_direct_only() {
-        // Tier 3 keeps the id contract and, crucially, declares NO deep-zoom
-        // kernel: the rational maps have no perturbation path, so callers must
-        // pin them to tier A. Every Tier 1-2 map keeps its deep-zoom kernel.
+    fn tier3_rational_maps_are_deep_zoom_capable() {
+        // Tier 3 keeps the id contract and now declares a deep-zoom kernel: the
+        // rational maps gained oracle-validated convergence-perturbation paths
+        // (solve_perturb_nova / solve_perturb_magnet), so callers deep-zoom them
+        // like every Tier 1-2 map. Only the Tier 4 transcendental maps stay pinned.
         assert_eq!(Formula::Nova.id(), 9);
         assert_eq!(Formula::Magnet.id(), 10);
         assert!(!Formula::Nova.is_power());
         assert!(!Formula::Magnet.is_power());
-        assert!(!Formula::Nova.has_deep_zoom());
-        assert!(!Formula::Magnet.has_deep_zoom());
+        assert!(Formula::Nova.has_deep_zoom());
+        assert!(Formula::Magnet.has_deep_zoom());
         for f in Formula::ALL {
-            if !matches!(
-                f,
-                Formula::Nova | Formula::Magnet | Formula::SinZ | Formula::ExpZ
-            ) {
+            if !matches!(f, Formula::SinZ | Formula::ExpZ) {
                 assert!(f.has_deep_zoom(), "{f:?} should keep its tier-B kernel");
             }
         }

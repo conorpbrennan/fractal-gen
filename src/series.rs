@@ -323,9 +323,24 @@ mod tests {
         for &n in &[2usize, 5, 20, 60] {
             let got = SeriesApprox::coeffs_at(&orbit, 2, n);
             let want = hand_p2(&orbit, n);
-            assert!(close(got.0, want.0, 1e-9), "n={n} A {:?} vs {:?}", got.0, want.0);
-            assert!(close(got.1, want.1, 1e-9), "n={n} B {:?} vs {:?}", got.1, want.1);
-            assert!(close(got.2, want.2, 1e-9), "n={n} C {:?} vs {:?}", got.2, want.2);
+            assert!(
+                close(got.0, want.0, 1e-9),
+                "n={n} A {:?} vs {:?}",
+                got.0,
+                want.0
+            );
+            assert!(
+                close(got.1, want.1, 1e-9),
+                "n={n} B {:?} vs {:?}",
+                got.1,
+                want.1
+            );
+            assert!(
+                close(got.2, want.2, 1e-9),
+                "n={n} C {:?} vs {:?}",
+                got.2,
+                want.2
+            );
         }
     }
 
@@ -336,9 +351,24 @@ mod tests {
         for &n in &[2usize, 5, 20, 50] {
             let got = SeriesApprox::coeffs_at(&orbit, 3, n);
             let want = hand_p3(&orbit, n);
-            assert!(close(got.0, want.0, 1e-8), "n={n} A {:?} vs {:?}", got.0, want.0);
-            assert!(close(got.1, want.1, 1e-8), "n={n} B {:?} vs {:?}", got.1, want.1);
-            assert!(close(got.2, want.2, 1e-8), "n={n} C {:?} vs {:?}", got.2, want.2);
+            assert!(
+                close(got.0, want.0, 1e-8),
+                "n={n} A {:?} vs {:?}",
+                got.0,
+                want.0
+            );
+            assert!(
+                close(got.1, want.1, 1e-8),
+                "n={n} B {:?} vs {:?}",
+                got.1,
+                want.1
+            );
+            assert!(
+                close(got.2, want.2, 1e-8),
+                "n={n} C {:?} vs {:?}",
+                got.2,
+                want.2
+            );
         }
     }
 
@@ -361,7 +391,10 @@ mod tests {
             let truth = true_delta(&orbit, 2, dc, sa.n_skip);
             let err = cabs((pred.0 - truth.0, pred.1 - truth.1));
             let rel = err / cabs(truth).max(1e-300);
-            assert!(rel < 1e-6, "dc=({fx},{fy}) rel err {rel:e} pred {pred:?} truth {truth:?}");
+            assert!(
+                rel < 1e-6,
+                "dc=({fx},{fy}) rel err {rel:e} pred {pred:?} truth {truth:?}"
+            );
         }
     }
 

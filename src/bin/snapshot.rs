@@ -35,15 +35,36 @@ fn select() -> (Formula, ViewState, bool, (f32, f32)) {
             false,
             no_p,
         ),
-        "tricorn" | "mandelbar" => {
-            (Formula::Tricorn, ViewState::at(-0.25, 0.0, 3.5 / w), false, no_p)
-        }
-        "celtic" => (Formula::Celtic, ViewState::at(-0.6, 0.0, 3.2 / w), false, no_p),
-        "buffalo" => (Formula::Buffalo, ViewState::at(-0.5, -0.4, 3.2 / w), false, no_p),
-        "heart" => (Formula::Heart, ViewState::at(-0.3, 0.0, 3.2 / w), false, no_p),
-        "perpendicular" | "perp" => {
-            (Formula::Perpendicular, ViewState::at(-0.5, 0.0, 3.2 / w), false, no_p)
-        }
+        "tricorn" | "mandelbar" => (
+            Formula::Tricorn,
+            ViewState::at(-0.25, 0.0, 3.5 / w),
+            false,
+            no_p,
+        ),
+        "celtic" => (
+            Formula::Celtic,
+            ViewState::at(-0.6, 0.0, 3.2 / w),
+            false,
+            no_p,
+        ),
+        "buffalo" => (
+            Formula::Buffalo,
+            ViewState::at(-0.5, -0.4, 3.2 / w),
+            false,
+            no_p,
+        ),
+        "heart" => (
+            Formula::Heart,
+            ViewState::at(-0.3, 0.0, 3.2 / w),
+            false,
+            no_p,
+        ),
+        "perpendicular" | "perp" => (
+            Formula::Perpendicular,
+            ViewState::at(-0.5, 0.0, 3.2 / w),
+            false,
+            no_p,
+        ),
         "phoenix" => (
             // Phoenix parameter plane at the classic p = -0.5; whole-set framing.
             Formula::Phoenix,
@@ -61,9 +82,12 @@ fn select() -> (Formula, ViewState, bool, (f32, f32)) {
         // mu integer part is the root index, so density = 1/3 tiles the three root
         // petals across the palette (see main()); whole-set framing about origin.
         "nova" | "newton" => (Formula::Nova, ViewState::at(0.0, 0.0, 2.6 / w), false, no_p),
-        "magnet" | "magnet1" => {
-            (Formula::Magnet, ViewState::at(0.0, 0.0, 3.0 / w), false, no_p)
-        }
+        "magnet" | "magnet1" => (
+            Formula::Magnet,
+            ViewState::at(0.0, 0.0, 3.0 / w),
+            false,
+            no_p,
+        ),
         // Tier 4 transcendental maps (FORMULAS.md): direct-tier "gallery mode" only
         // (unbounded orbits, no |z|>R escape, no deep zoom). Whole-plane framing.
         "sinz" | "sine" => (Formula::SinZ, ViewState::at(0.0, 0.0, 8.0 / w), false, no_p),
@@ -84,7 +108,19 @@ fn main() {
         .unwrap_or_else(|| "snapshot.bmp".into());
     let (w, h) = (1280u32, 960u32);
 
-    let (formula, view, de_shading, (p_re, p_im)) = select();
+    let (formula, mut view, de_shading, (p_re, p_im)) = select();
+    // Optional deep-zoom eyeball overrides (exercise the tier-B perturbation
+    // kernels, which the whole-set framings never reach): ZOOM divides the
+    // scale-per-pixel, CENTER_RE / CENTER_IM re-centre the view. Parsed here so a
+    // headless session can point snapshot at an oracle-validated deep window.
+    let env_f64 = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
+    let zoom = env_f64("ZOOM").unwrap_or(1.0).max(1.0);
+    if zoom > 1.0 || env_f64("CENTER_RE").is_some() || env_f64("CENTER_IM").is_some() {
+        let (cre, cim) = view.center.to_f64_parts();
+        let re = env_f64("CENTER_RE").unwrap_or(cre);
+        let im = env_f64("CENTER_IM").unwrap_or(cim);
+        view = ViewState::at(re, im, view.scale.to_f64() / zoom);
+    }
     // Nova encodes the root index in mu's integer part; density = 1/3 puts each of
     // the three root basins in its own third of the palette (distinct petals).
     let color_density = if formula == Formula::Nova {

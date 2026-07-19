@@ -57,6 +57,12 @@ pub(crate) struct Uniforms {
     sa_c_m: [f32; 4],
     sa_exp0: [i32; 4],
     sa_exp1: [i32; 4],
+    // View centre `C` as a double-float complex (re_hi, re_lo, im_hi, im_lo),
+    // ~48-bit mantissa. Only the Magnet perturbation kernel reads this: `C` sits
+    // nonlinearly inside its recurrence, so it needs more than the `f32` `center`
+    // field carries. Appended as a fresh 16-byte `vec4` block (offset 160), so it
+    // does not disturb the `sa_exp1[3]` debug-flag packing or any existing offset.
+    center_df: [f32; 4],
 }
 
 /// Split a complex `f64` coefficient into floatexp GPU form: a packed
@@ -90,8 +96,7 @@ impl Uniforms {
         // Debug/validation flags packed into the free 4th slot of `sa_exp1`
         // (bit 0 = disable rebasing, bit 1 = report the Pauldelbrot glitch flag).
         // Reusing the pad slot keeps the uniform layout byte-for-byte unchanged.
-        let debug_flags =
-            (params.no_rebase as i32) | ((params.glitch_report as i32) << 1);
+        let debug_flags = (params.no_rebase as i32) | ((params.glitch_report as i32) << 1);
         // Series-approximation seed (tier C). Absent -> n_skip 0 -> plain tier B.
         let (sa_a_m, sa_b_m, sa_c_m, sa_exp0, sa_exp1) = match sa {
             Some(s) => {
@@ -106,13 +111,7 @@ impl Uniforms {
                     [c_e[0], c_e[1], s.n_skip as i32, debug_flags],
                 )
             }
-            None => (
-                [0.0; 4],
-                [0.0; 4],
-                [0.0; 4],
-                [0; 4],
-                [0, 0, 0, debug_flags],
-            ),
+            None => ([0.0; 4], [0.0; 4], [0.0; 4], [0; 4], [0, 0, 0, debug_flags]),
         };
         Self {
             center: [c.re as f32, c.im as f32],
@@ -138,6 +137,11 @@ impl Uniforms {
             sa_c_m,
             sa_exp0,
             sa_exp1,
+            center_df: {
+                let cr = crate::reference::split_f64(c.re);
+                let ci = crate::reference::split_f64(c.im);
+                [cr[0], cr[1], ci[0], ci[1]]
+            },
         }
     }
 }
@@ -806,8 +810,7 @@ impl Renderer {
         let mut count = 0u32;
         for row in 0..h {
             let start = (row * padded_bpr) as usize;
-            let px: &[[f32; 4]] =
-                bytemuck::cast_slice(&mapped[start..start + (w * bpp) as usize]);
+            let px: &[[f32; 4]] = bytemuck::cast_slice(&mapped[start..start + (w * bpp) as usize]);
             count += px.iter().filter(|p| p[2] > 0.5).count() as u32;
         }
         drop(mapped);
@@ -886,15 +889,23 @@ impl Renderer {
         // All powers now have a deep-zoom (tier B) kernel: integer p uses the
         // finite binomial delta, fractional/complex p the expm1/log1p closed
         // form (SPEC 3.3). Tier follows zoom depth for every p.
-        // Tier 3 rational maps (Nova/Magnet) have no perturbation kernel, so they
-        // are pinned to tier A at every zoom (FORMULAS.md Tier 3).
+        // Tier 3 rational maps (Nova/Magnet) now deep-zoom too via their
+        // convergence-perturbation kernels; only the Tier 4 transcendental maps
+        // (SinZ/ExpZ) lack a tier-B kernel and stay pinned to tier A (has_deep_zoom).
         let tier = if params.formula.has_deep_zoom() {
             tier_for_zoom(view.zoom_log10())
         } else {
             Tier::Direct
         };
-        let probe =
-            Uniforms::build(view, params, self.config.width, self.config.height, tier, 0, None);
+        let probe = Uniforms::build(
+            view,
+            params,
+            self.config.width,
+            self.config.height,
+            tier,
+            0,
+            None,
+        );
         let key = SolveKey::from_uniforms(&probe);
         let need_solve = view_changed || self.solved_key != Some(key);
 

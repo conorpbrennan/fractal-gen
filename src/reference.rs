@@ -86,10 +86,16 @@ fn scaled_bf(off: f64, scale: &FloatExp, p: usize) -> BigFloat {
 /// `f64` range; the exponent is then folded back into the floatexp.
 fn bf_to_floatexp(x: &BigFloat) -> FloatExp {
     let Some(e) = x.exponent() else {
-        return FloatExp { mantissa: 0.0, exp: 0 };
+        return FloatExp {
+            mantissa: 0.0,
+            exp: 0,
+        };
     };
     if x.is_zero() {
-        return FloatExp { mantissa: 0.0, exp: 0 };
+        return FloatExp {
+            mantissa: 0.0,
+            exp: 0,
+        };
     }
     let mut frac = x.clone();
     frac.set_exponent(0);
@@ -244,10 +250,16 @@ impl FloatExp {
     /// Multiply by an `f64` factor (renormalizing). Used by interactive zoom.
     pub fn mul_f64(self, f: f64) -> Self {
         if self.mantissa == 0.0 || f == 0.0 {
-            return Self { mantissa: 0.0, exp: 0 };
+            return Self {
+                mantissa: 0.0,
+                exp: 0,
+            };
         }
         let (m, e) = frexp(self.mantissa * f);
-        Self { mantissa: m, exp: e + self.exp }
+        Self {
+            mantissa: m,
+            exp: e + self.exp,
+        }
     }
 
     /// Multiply by `2^k` (exact: only the exponent moves).
@@ -255,7 +267,10 @@ impl FloatExp {
         if self.mantissa == 0.0 {
             self
         } else {
-            Self { mantissa: self.mantissa, exp: self.exp.saturating_add(k) }
+            Self {
+                mantissa: self.mantissa,
+                exp: self.exp.saturating_add(k),
+            }
         }
     }
 
@@ -332,8 +347,11 @@ impl ReferenceOrbit {
         let p = center.prec;
         let is_phoenix = formula == Formula::Phoenix;
         let int_k = integer_power_of(p_re, p_im);
-        let mut zre = BigFloat::from_f64(0.0, p);
-        let mut zim = BigFloat::from_f64(0.0, p);
+        // z_0 is 0 for every map except Nova (relaxed Newton starts at z_0 = 1).
+        let (mut zre, mut zim) = match formula {
+            Formula::Nova => (BigFloat::from_f64(1.0, p), BigFloat::from_f64(0.0, p)),
+            _ => (BigFloat::from_f64(0.0, p), BigFloat::from_f64(0.0, p)),
+        };
         // Previous reference term Z_{n-1} (Phoenix's second-order state); Z_{-1} = 0.
         let mut prev_re = BigFloat::from_f64(0.0, p);
         let mut prev_im = BigFloat::from_f64(0.0, p);
@@ -364,16 +382,25 @@ impl ReferenceOrbit {
             // it doubles as the complex kernel's leading coefficient. For the
             // abs-fold formulas it is the folded-quadratic step; for the Tier 2
             // maps it is Z_n^2 + p*Z_{n-1} (Phoenix) or Z_n^2 + k*Z_n^3 (cubic).
-            let (pre, pim) = match formula {
-                Formula::PowerMandelbrot => match int_k {
+            // Rational maps (Tier 3) can hit a pole; their step returns `None`
+            // there, which stops the reference orbit (a pole-centred view is
+            // degenerate). The `g(Z) + C` maps never fail, hence the `Some`.
+            let step = match formula {
+                Formula::PowerMandelbrot => Some(match int_k {
                     Some(k) => hp_cpow_int(&zre, &zim, k, p),
                     None => hp_cpow_c(&zre, &zim, p_re, p_im, p),
-                },
-                Formula::Phoenix => {
-                    hp_phoenix_step(&zre, &zim, &prev_re, &prev_im, p_re, p_im, p)
-                }
-                Formula::Polynomial => hp_poly_step(&zre, &zim, p),
-                _ => hp_quad_step(&zre, &zim, formula, p),
+                }),
+                Formula::Phoenix => Some(hp_phoenix_step(
+                    &zre, &zim, &prev_re, &prev_im, p_re, p_im, p,
+                )),
+                Formula::Polynomial => Some(hp_poly_step(&zre, &zim, p)),
+                Formula::Nova => hp_nova_step(&zre, &zim, p),
+                Formula::Magnet => hp_magnet_step(&zre, &zim, center, p),
+                _ => Some(hp_quad_step(&zre, &zim, formula, p)),
+            };
+            let (pre, pim) = match step {
+                Some(v) => v,
+                None => break,
             };
             zp_re.push(bf_to_f64(&pre));
             zp_im.push(bf_to_f64(&pim));
@@ -643,7 +670,12 @@ fn bf_abs(x: &BigFloat) -> BigFloat {
 /// (conjugation). This is the high-precision analogue of `quad_step_f32` /
 /// `solve_perturb_absquad` in `shaders/solve.wgsl`; used by the reference orbit
 /// and the oracle for every non-power [`Formula`].
-fn hp_quad_step(zre: &BigFloat, zim: &BigFloat, formula: Formula, p: usize) -> (BigFloat, BigFloat) {
+fn hp_quad_step(
+    zre: &BigFloat,
+    zim: &BigFloat,
+    formula: Formula,
+    p: usize,
+) -> (BigFloat, BigFloat) {
     let (fold_x, fold_y, abs_re, neg_im) = formula.flags();
     let x2 = zre.mul(zre, p, RM);
     let y2 = zim.mul(zim, p, RM);
@@ -695,10 +727,62 @@ fn hp_poly_step(zre: &BigFloat, zim: &BigFloat, p: usize) -> (BigFloat, BigFloat
     )
 }
 
+/// One Nova / relaxed-Newton step (FORMULAS.md Tier 3) at precision `p`: return
+/// `g(Z) = Z - (Z^3 - 1)/(3 Z^2)` (the output before adding `C`), or `None` when
+/// the reference orbit reaches the `Z -> 0` pole (`|3 Z^2|^2 < POLE_EPS2`), which
+/// stops the orbit. Mirrors the iteration in [`nova_mu_hp`] and the GPU
+/// `solve_perturb_nova` kernel value-for-value (same numerator: `Z^3 - 1` only
+/// shifts the real part, so its imaginary part is `z3im`).
+fn hp_nova_step(zre: &BigFloat, zim: &BigFloat, p: usize) -> Option<(BigFloat, BigFloat)> {
+    let three = BigFloat::from_f64(3.0, p);
+    let one = BigFloat::from_f64(1.0, p);
+    let (z2re, z2im) = hp_cmul(zre, zim, zre, zim, p);
+    let (z3re, z3im) = hp_cmul(&z2re, &z2im, zre, zim, p);
+    let denre = three.mul(&z2re, p, RM);
+    let denim = three.mul(&z2im, p, RM);
+    let den2 = bf_to_f64(&denre).powi(2) + bf_to_f64(&denim).powi(2);
+    if den2 < POLE_EPS2 {
+        return None;
+    }
+    let numre = z3re.sub(&one, p, RM);
+    let (corr_re, corr_im) = hp_cdiv(&numre, &z3im, &denre, &denim, p);
+    Some((zre.sub(&corr_re, p, RM), zim.sub(&corr_im, p, RM)))
+}
+
+/// One Magnet I step (FORMULAS.md Tier 3) at precision `p`: return
+/// `Z_{n+1} - C = ((Z^2 + C - 1)/(2 Z + C - 2))^2 - C` (the output before the
+/// caller adds `C` back), or `None` at the `2 Z + C - 2 = 0` pole. `C` sits
+/// nonlinearly inside the rational map (unlike the `g(Z) + C` formulas), so the
+/// step subtracts `C` here and the compute loop's `+ center` restores the true
+/// `Z_{n+1} = R^2`. Mirrors [`magnet_mu_hp`] / `solve_perturb_magnet`.
+fn hp_magnet_step(
+    zre: &BigFloat,
+    zim: &BigFloat,
+    center: &HpComplex,
+    p: usize,
+) -> Option<(BigFloat, BigFloat)> {
+    let one = BigFloat::from_f64(1.0, p);
+    let two = BigFloat::from_f64(2.0, p);
+    let cm1_re = center.re.sub(&one, p, RM);
+    let cm2_re = center.re.sub(&two, p, RM);
+    let (z2re, z2im) = hp_cmul(zre, zim, zre, zim, p);
+    let numre = z2re.add(&cm1_re, p, RM);
+    let numim = z2im.add(&center.im, p, RM);
+    let denre = two.mul(zre, p, RM).add(&cm2_re, p, RM);
+    let denim = two.mul(zim, p, RM).add(&center.im, p, RM);
+    let den2 = bf_to_f64(&denre).powi(2) + bf_to_f64(&denim).powi(2);
+    if den2 < POLE_EPS2 {
+        return None;
+    }
+    let (rre, rim) = hp_cdiv(&numre, &numim, &denre, &denim, p);
+    let (r2re, r2im) = hp_cmul(&rre, &rim, &rre, &rim, p);
+    Some((r2re.sub(&center.re, p, RM), r2im.sub(&center.im, p, RM)))
+}
+
 /// Split an `f64` into a hi/lo pair of `f32` whose sum recovers ~48 bits of the
 /// original (a double-float). `hi` is the nearest `f32`; `lo` is the residual
 /// that plain `f32` rounding would discard.
-fn split_f64(x: f64) -> [f32; 2] {
+pub(crate) fn split_f64(x: f64) -> [f32; 2] {
     let hi = x as f32;
     let lo = (x - hi as f64) as f32;
     [hi, lo]
@@ -848,8 +932,11 @@ pub fn sinz_mu_hp(c: &HpComplex, max_iter: usize) -> Option<f64> {
     let p = c.prec;
     // z_0 = pi/2, the critical point of sin (cos(pi/2) = 0): the standard sine
     // parameter plane iterates the critical orbit.
-    let mut zre =
-        CONSTS.with(|cc| cc.borrow_mut().pi(p, RM).mul(&BigFloat::from_f64(0.5, p), p, RM));
+    let mut zre = CONSTS.with(|cc| {
+        cc.borrow_mut()
+            .pi(p, RM)
+            .mul(&BigFloat::from_f64(0.5, p), p, RM)
+    });
     let mut zim = BigFloat::from_f64(0.0, p);
     let mut prev = bf_to_f64(&zim).abs(); // |Im z_0| = 0
     for i in 0..max_iter {
@@ -950,9 +1037,7 @@ pub fn smooth_mu_hp(
                 Some(k) => hp_cpow_int(&zre, &zim, k, p),
                 None => hp_cpow_c(&zre, &zim, p_re, p_im, p),
             },
-            Formula::Phoenix => {
-                hp_phoenix_step(&zre, &zim, &prev_re, &prev_im, p_re, p_im, p)
-            }
+            Formula::Phoenix => hp_phoenix_step(&zre, &zim, &prev_re, &prev_im, p_re, p_im, p),
             Formula::Polynomial => hp_poly_step(&zre, &zim, p),
             _ => hp_quad_step(&zre, &zim, formula, p),
         };
@@ -1103,7 +1188,10 @@ mod tests {
         ] {
             let (m, e) = frexp(x);
             assert!(m.abs() >= 0.5 && m.abs() < 1.0, "mantissa {m} for {x}");
-            assert!(rel_close(m * 2f64.powi(e), x, 1e-15), "recon {x}: {m}*2^{e}");
+            assert!(
+                rel_close(m * 2f64.powi(e), x, 1e-15),
+                "recon {x}: {m}*2^{e}"
+            );
         }
         // Zero and non-finite pass through with a zero exponent.
         assert_eq!(frexp(0.0), (0.0, 0));
@@ -1129,7 +1217,11 @@ mod tests {
         // saturate cleanly instead of producing NaN. Guards the CPU floatexp scale.
         for &x in &[3.5 / 1280.0, 1.0, -0.5, 1e-40, 1e-250] {
             let fe = FloatExp::from_f64(x);
-            assert!(rel_close(fe.to_f64(), x, 1e-15), "round trip {x}: {}", fe.to_f64());
+            assert!(
+                rel_close(fe.to_f64(), x, 1e-15),
+                "round trip {x}: {}",
+                fe.to_f64()
+            );
         }
         // Past f64 range: exp < -1074 underflows to 0, exp > 1023 overflows to inf.
         assert_eq!(FloatExp::from_f64(1.0).ldexp(-1100).to_f64(), 0.0);
@@ -1188,7 +1280,7 @@ mod tests {
         assert_eq!(scale.to_f64(), 0.0, "precondition: scale underflows f64");
         let mut h = HpComplex::from_f64_parts(0.0, 0.0, 1300);
         h.add_scaled(5.0, -3.0, &scale); // re = 5*2^-1100, im = -3*2^-1100
-        // f64 downcast is blind to the offset:
+                                         // f64 downcast is blind to the offset:
         assert_eq!(h.to_f64_parts(), (0.0, 0.0));
         let (re_fe, im_fe) = h.to_floatexp_parts();
         let exp_re = scale.mul_f64(5.0);
@@ -1291,7 +1383,10 @@ mod tests {
                 (got - e).abs() <= 1e-6 * e.abs().max(1.0),
                 "zp[{i}] re = {got}, want {e}"
             );
-            assert!((zp[i][2] as f64 + zp[i][3] as f64).abs() < 1e-6, "zp[{i}] im");
+            assert!(
+                (zp[i][2] as f64 + zp[i][3] as f64).abs() < 1e-6,
+                "zp[{i}] im"
+            );
         }
     }
 
@@ -1335,19 +1430,39 @@ mod tests {
     fn smooth_mu_hp_interior_is_none() {
         // c = 0 and c = -1 never escape -> interior.
         let c0 = HpComplex::from_f64_parts(0.0, 0.0, PREC);
-        assert_eq!(smooth_mu_hp(&c0, 256, 65536.0, 2.0, 0.0, Formula::PowerMandelbrot), None);
+        assert_eq!(
+            smooth_mu_hp(&c0, 256, 65536.0, 2.0, 0.0, Formula::PowerMandelbrot),
+            None
+        );
         let cm1 = HpComplex::from_f64_parts(-1.0, 0.0, PREC);
-        assert_eq!(smooth_mu_hp(&cm1, 256, 65536.0, 2.0, 0.0, Formula::PowerMandelbrot), None);
+        assert_eq!(
+            smooth_mu_hp(&cm1, 256, 65536.0, 2.0, 0.0, Formula::PowerMandelbrot),
+            None
+        );
     }
 
     #[test]
     fn smooth_mu_hp_grows_with_slower_escape() {
         // Both escape, but c = 0.26 (just past the real-axis cusp at 0.25)
         // lingers far longer than c = 2, so its smooth count must be larger.
-        let fast = smooth_mu_hp(&HpComplex::from_f64_parts(2.0, 0.0, PREC), 4000, 65536.0, 2.0, 0.0, Formula::PowerMandelbrot)
-            .expect("c=2 escapes");
-        let slow = smooth_mu_hp(&HpComplex::from_f64_parts(0.26, 0.0, PREC), 4000, 65536.0, 2.0, 0.0, Formula::PowerMandelbrot)
-            .expect("c=0.26 escapes");
+        let fast = smooth_mu_hp(
+            &HpComplex::from_f64_parts(2.0, 0.0, PREC),
+            4000,
+            65536.0,
+            2.0,
+            0.0,
+            Formula::PowerMandelbrot,
+        )
+        .expect("c=2 escapes");
+        let slow = smooth_mu_hp(
+            &HpComplex::from_f64_parts(0.26, 0.0, PREC),
+            4000,
+            65536.0,
+            2.0,
+            0.0,
+            Formula::PowerMandelbrot,
+        )
+        .expect("c=0.26 escapes");
         assert!(fast.is_finite() && slow.is_finite());
         assert!(slow > fast + 10.0, "slow {slow} should dwarf fast {fast}");
     }
@@ -1428,7 +1543,11 @@ mod tests {
         let re = BigFloat::from_f64(0.0, PREC);
         let im = BigFloat::from_f64(1.0, PREC);
         let (pr, pi) = hp_cpow_int(&re, &im, 4, PREC);
-        assert!(rel_close(bf_to_f64(&pr), 1.0, 1e-30), "re {}", bf_to_f64(&pr));
+        assert!(
+            rel_close(bf_to_f64(&pr), 1.0, 1e-30),
+            "re {}",
+            bf_to_f64(&pr)
+        );
         assert!(bf_to_f64(&pi).abs() < 1e-30, "im {}", bf_to_f64(&pi));
     }
 
@@ -1448,7 +1567,11 @@ mod tests {
         let c = HpComplex::from_f64_parts(0.1, 0.0, PREC);
         let orbit = ReferenceOrbit::compute(&c, 4, 3.0, 0.0, Formula::PowerMandelbrot);
         assert!(rel_close(orbit.z_re[1], 0.1, 1e-13), "Z1 {}", orbit.z_re[1]);
-        assert!(rel_close(orbit.z_re[2], 0.101, 1e-12), "Z2 {}", orbit.z_re[2]);
+        assert!(
+            rel_close(orbit.z_re[2], 0.101, 1e-12),
+            "Z2 {}",
+            orbit.z_re[2]
+        );
         assert!(orbit.z_im.iter().all(|&i| i.abs() < 1e-13));
     }
 
@@ -1467,7 +1590,10 @@ mod tests {
     fn smooth_mu_hp_pow3_changes_set_membership() {
         // c = 0 never escapes for any power -> interior.
         let c0 = HpComplex::from_f64_parts(0.0, 0.0, PREC);
-        assert_eq!(smooth_mu_hp(&c0, 256, 65536.0, 3.0, 0.0, Formula::PowerMandelbrot), None);
+        assert_eq!(
+            smooth_mu_hp(&c0, 256, 65536.0, 3.0, 0.0, Formula::PowerMandelbrot),
+            None
+        );
         // c = -1.5 lies in the order-2 Mandelbrot real slice [-2, 0.25], so it is
         // interior under squaring; but under cubing the order-3 multibrot is
         // narrower and it escapes (0 -> -1.5 -> -4.875 -> ...). The membership
@@ -1519,7 +1645,10 @@ mod tests {
         let i = HpComplex::from_f64_parts(0.0, 1.0, PREC);
         let (re, im) = i.powc(0.0, 1.0).to_f64_parts();
         let expected = (-std::f64::consts::FRAC_PI_2).exp();
-        assert!(rel_close(re, expected, 1e-12), "i^i re = {re}, want {expected}");
+        assert!(
+            rel_close(re, expected, 1e-12),
+            "i^i re = {re}, want {expected}"
+        );
         assert!(im.abs() < 1e-12, "i^i im = {im}");
     }
 
@@ -1558,8 +1687,16 @@ mod tests {
         let orbit = ReferenceOrbit::compute(&c, 8, 2.0, 0.0, Formula::BurningShip);
         let want = [(0.0, 0.0), (-0.5, -0.5), (-0.5, 0.0), (-0.25, -0.5)];
         for (n, &(er, ei)) in want.iter().enumerate() {
-            assert!(rel_close(orbit.z_re[n], er, 1e-13), "Z{n} re {}", orbit.z_re[n]);
-            assert!(rel_close(orbit.z_im[n], ei, 1e-13), "Z{n} im {}", orbit.z_im[n]);
+            assert!(
+                rel_close(orbit.z_re[n], er, 1e-13),
+                "Z{n} re {}",
+                orbit.z_re[n]
+            );
+            assert!(
+                rel_close(orbit.z_im[n], ei, 1e-13),
+                "Z{n} im {}",
+                orbit.z_im[n]
+            );
         }
     }
 
@@ -1574,8 +1711,16 @@ mod tests {
         let orbit = ReferenceOrbit::compute(&c, 8, 2.0, 0.0, Formula::Tricorn);
         let want = [(0.0, 0.0), (0.5, 0.5), (0.5, 0.0), (0.75, 0.5)];
         for (n, &(er, ei)) in want.iter().enumerate() {
-            assert!(rel_close(orbit.z_re[n], er, 1e-13), "Z{n} re {}", orbit.z_re[n]);
-            assert!(rel_close(orbit.z_im[n], ei, 1e-13), "Z{n} im {}", orbit.z_im[n]);
+            assert!(
+                rel_close(orbit.z_re[n], er, 1e-13),
+                "Z{n} re {}",
+                orbit.z_re[n]
+            );
+            assert!(
+                rel_close(orbit.z_im[n], ei, 1e-13),
+                "Z{n} im {}",
+                orbit.z_im[n]
+            );
         }
     }
 
@@ -1593,8 +1738,16 @@ mod tests {
         let orbit = ReferenceOrbit::compute(&c, 8, 2.0, 0.0, Formula::Celtic);
         let want = [(0.0, 0.0), (-1.0, 0.5), (-0.25, -0.5), (-0.8125, 0.75)];
         for (n, &(er, ei)) in want.iter().enumerate() {
-            assert!(rel_close(orbit.z_re[n], er, 1e-13), "Z{n} re {}", orbit.z_re[n]);
-            assert!(rel_close(orbit.z_im[n], ei, 1e-13), "Z{n} im {}", orbit.z_im[n]);
+            assert!(
+                rel_close(orbit.z_re[n], er, 1e-13),
+                "Z{n} re {}",
+                orbit.z_re[n]
+            );
+            assert!(
+                rel_close(orbit.z_im[n], ei, 1e-13),
+                "Z{n} im {}",
+                orbit.z_im[n]
+            );
         }
     }
 
@@ -1606,12 +1759,12 @@ mod tests {
         // fold (opposite-sign cross term, or a negative x^2-y^2) bites at c.
         // Deterministic and guards against a formula silently squaring.
         let cases = [
-            (Formula::BurningShip, (0.3, -0.5)),  // 2|xy| vs 2xy (opposite signs)
-            (Formula::Tricorn, (0.3, 0.5)),       // -2xy vs 2xy
-            (Formula::Celtic, (0.3, 0.5)),        // |x^2-y^2| (negative here)
-            (Formula::Buffalo, (0.3, -0.5)),      // both folds bite
-            (Formula::Heart, (-0.3, 0.5)),        // 2|x|y differs when x < 0
-            (Formula::Perpendicular, (0.3, -0.5)),// 2x|y| differs when y < 0
+            (Formula::BurningShip, (0.3, -0.5)), // 2|xy| vs 2xy (opposite signs)
+            (Formula::Tricorn, (0.3, 0.5)),      // -2xy vs 2xy
+            (Formula::Celtic, (0.3, 0.5)),       // |x^2-y^2| (negative here)
+            (Formula::Buffalo, (0.3, -0.5)),     // both folds bite
+            (Formula::Heart, (-0.3, 0.5)),       // 2|x|y differs when x < 0
+            (Formula::Perpendicular, (0.3, -0.5)), // 2x|y| differs when y < 0
         ];
         for (f, (cr, ci)) in cases {
             let c = HpComplex::from_f64_parts(cr, ci, PREC);
@@ -1635,8 +1788,16 @@ mod tests {
         let orbit = ReferenceOrbit::compute(&c, 8, 0.5, 0.0, Formula::Phoenix);
         let want = [(0.0, 0.0), (0.3, 0.4), (0.23, 0.64), (0.0933, 0.8944)];
         for (n, &(er, ei)) in want.iter().enumerate() {
-            assert!(rel_close(orbit.z_re[n], er, 1e-12), "Z{n} re {}", orbit.z_re[n]);
-            assert!(rel_close(orbit.z_im[n], ei, 1e-12), "Z{n} im {}", orbit.z_im[n]);
+            assert!(
+                rel_close(orbit.z_re[n], er, 1e-12),
+                "Z{n} re {}",
+                orbit.z_re[n]
+            );
+            assert!(
+                rel_close(orbit.z_im[n], ei, 1e-12),
+                "Z{n} im {}",
+                orbit.z_im[n]
+            );
         }
         // z_prev[n] must equal Z_{n-1} (the second-buffer contract); z_prev[0] = 0.
         assert_eq!(orbit.z_prev_re[0], 0.0);
@@ -1656,8 +1817,16 @@ mod tests {
         let orbit = ReferenceOrbit::compute(&c, 8, 2.0, 0.0, Formula::Polynomial);
         let want = [(0.0, 0.0), (0.2, 0.1), (0.232, 0.151)];
         for (n, &(er, ei)) in want.iter().enumerate() {
-            assert!(rel_close(orbit.z_re[n], er, 1e-12), "Z{n} re {}", orbit.z_re[n]);
-            assert!(rel_close(orbit.z_im[n], ei, 1e-12), "Z{n} im {}", orbit.z_im[n]);
+            assert!(
+                rel_close(orbit.z_re[n], er, 1e-12),
+                "Z{n} re {}",
+                orbit.z_re[n]
+            );
+            assert!(
+                rel_close(orbit.z_im[n], ei, 1e-12),
+                "Z{n} im {}",
+                orbit.z_im[n]
+            );
         }
         // Non-Phoenix orbits carry no previous-term buffer.
         assert!(orbit.z_prev_re.is_empty());
@@ -1698,7 +1867,10 @@ mod tests {
                 }
             }
         }
-        assert!(converged > 200, "too few Nova basins converged: {converged}");
+        assert!(
+            converged > 200,
+            "too few Nova basins converged: {converged}"
+        );
         assert!(seen == [true, true, true], "missing a root basin: {seen:?}");
     }
 
@@ -1729,7 +1901,10 @@ mod tests {
                 }
             }
         }
-        assert!(converged > 50, "Magnet found too few stopping pixels: {converged}");
+        assert!(
+            converged > 50,
+            "Magnet found too few stopping pixels: {converged}"
+        );
     }
 
     #[test]
@@ -1741,6 +1916,64 @@ mod tests {
     }
 
     #[test]
+    fn nova_reference_starts_at_one_and_holds_the_root() {
+        // Nova's z_0 = 1 is already a root of z^3 - 1 at c = 0 (Newton correction
+        // is zero), so the reference orbit is the constant 1: it must start at 1,
+        // stay at 1, and never escape -> full max_iter length (the fixed-point
+        // tail the tier-B kernel iterates against). Guards the z_0 = 1 init and
+        // the g(Z) + C rational step.
+        let c = HpComplex::from_f64_parts(0.0, 0.0, PREC);
+        let orbit = ReferenceOrbit::compute(&c, 64, 3.0, 0.0, Formula::Nova);
+        assert_eq!(
+            orbit.len(),
+            64,
+            "convergent Nova reference must run full length"
+        );
+        assert!(
+            rel_close(orbit.z_re[0], 1.0, 1e-12),
+            "z_0 must be 1, got {}",
+            orbit.z_re[0]
+        );
+        assert!(orbit.z_im[0].abs() < 1e-12, "z_0 imaginary must be 0");
+        let last = orbit.len() - 1;
+        assert!(
+            rel_close(orbit.z_re[last], 1.0, 1e-12),
+            "tail must hold the root 1"
+        );
+        assert!(orbit.z_im[last].abs() < 1e-12, "tail imaginary must be 0");
+    }
+
+    #[test]
+    fn magnet_reference_matches_hand_computed_orbit() {
+        // Magnet at c = 0: z_0 = 0; z_1 = ((0-1)/(0-2))^2 = (1/2)^2 = 0.25;
+        // z_2 = ((0.25^2-1)/(2*0.25-2))^2 = (-0.9375/-1.5)^2 = 0.625^2 = 0.390625.
+        // The orbit stays bounded (converges to the z = 1 fixed point), so the
+        // reference runs full length. Guards the R^2 - C step + z_0 = 0 init.
+        let c = HpComplex::from_f64_parts(0.0, 0.0, PREC);
+        let orbit = ReferenceOrbit::compute(&c, 64, 2.0, 0.0, Formula::Magnet);
+        assert_eq!(
+            orbit.len(),
+            64,
+            "convergent Magnet reference must run full length"
+        );
+        assert!(
+            orbit.z_re[0].abs() < 1e-12 && orbit.z_im[0].abs() < 1e-12,
+            "z_0 = 0"
+        );
+        assert!(
+            rel_close(orbit.z_re[1], 0.25, 1e-12),
+            "z_1 = 0.25, got {}",
+            orbit.z_re[1]
+        );
+        assert!(orbit.z_im[1].abs() < 1e-12, "z_1 real-axis");
+        assert!(
+            rel_close(orbit.z_re[2], 0.390625, 1e-12),
+            "z_2 = 0.390625, got {}",
+            orbit.z_re[2]
+        );
+    }
+
+    #[test]
     fn sinz_escapes_when_first_iterate_blows_up_imaginary() {
         // z_0 = pi/2, sin(pi/2) = 1, so z_1 = c. With Im(c) = 60 > SIN_IM_BAILOUT
         // the orbit crosses on the first iterate (i = 0): the transcendental
@@ -1748,8 +1981,14 @@ mod tests {
         // fraction is the linear crossing (50-0)/(60-0). Guards the sine bailout.
         let c = HpComplex::from_f64_parts(0.0, 60.0, PREC);
         let mu = sinz_mu_hp(&c, 200).expect("Im(c)=60 must escape");
-        assert!((0.0..1.0).contains(&mu), "first-iterate escape band, got {mu}");
-        assert!((mu - 5.0 / 6.0).abs() < 1e-3, "crossing frac 50/60, got {mu}");
+        assert!(
+            (0.0..1.0).contains(&mu),
+            "first-iterate escape band, got {mu}"
+        );
+        assert!(
+            (mu - 5.0 / 6.0).abs() < 1e-3,
+            "crossing frac 50/60, got {mu}"
+        );
     }
 
     #[test]
@@ -1790,8 +2029,14 @@ mod tests {
         // exponential bailout direction.
         let c = HpComplex::from_f64_parts(60.0, 0.0, PREC);
         let mu = expz_mu_hp(&c, 200).expect("Re(c)=60 must escape");
-        assert!((0.0..1.0).contains(&mu), "first-iterate escape band, got {mu}");
-        assert!((mu - 5.0 / 6.0).abs() < 1e-3, "crossing frac 50/60, got {mu}");
+        assert!(
+            (0.0..1.0).contains(&mu),
+            "first-iterate escape band, got {mu}"
+        );
+        assert!(
+            (mu - 5.0 / 6.0).abs() < 1e-3,
+            "crossing frac 50/60, got {mu}"
+        );
     }
 
     #[test]
@@ -1821,6 +2066,9 @@ mod tests {
             }
         }
         assert!(escaped > 30, "too few exponential escapers: {escaped}");
-        assert!(interior > 30, "too few exponential interior pixels: {interior}");
+        assert!(
+            interior > 30,
+            "too few exponential interior pixels: {interior}"
+        );
     }
 }

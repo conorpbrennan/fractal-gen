@@ -184,7 +184,10 @@ mod web {
             for (o, f) in self.osc.iter().zip(freqs) {
                 let _ = o.frequency().set_target_at_time(f, now, 0.05);
             }
-            let _ = self.filter.frequency().set_target_at_time(p.cutoff, now, 0.05);
+            let _ = self
+                .filter
+                .frequency()
+                .set_target_at_time(p.cutoff, now, 0.05);
             if self.enabled {
                 let _ = self.gain.gain().set_target_at_time(p.gain, now, 0.05);
             }

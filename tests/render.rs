@@ -53,7 +53,10 @@ fn center_is_interior_and_corner_is_exterior() {
 fn probe_reports_sane_capabilities() {
     let caps = probe_default_adapter().expect("a GPU adapter (present on the dev machine)");
     assert!(!caps.adapter_name.is_empty(), "adapter name should be set");
-    assert!(caps.max_texture_dim > 0, "max texture dim should be positive");
+    assert!(
+        caps.max_texture_dim > 0,
+        "max texture dim should be positive"
+    );
     // The struct field must reflect the adapter's advertised feature, not a
     // hard-coded value; re-probing the same adapter is deterministic here.
     let again = probe_default_adapter().expect("adapter");
@@ -182,7 +185,14 @@ fn perturbation_mu_matches_hp_oracle_at_deep_zoom() {
             let offy = py as f64 + 0.5 - 0.5 * h as f64;
             let mut c = view.center.clone();
             c.add_f64(offx * scale, -offy * scale);
-            let oracle = smooth_mu_hp(&c, params.max_iter as usize, bailout2, 2.0, 0.0, Formula::PowerMandelbrot);
+            let oracle = smooth_mu_hp(
+                &c,
+                params.max_iter as usize,
+                bailout2,
+                2.0,
+                0.0,
+                Formula::PowerMandelbrot,
+            );
 
             let mu = gpu[(py * w + px) as usize];
             let gpu_interior = mu >= MU_SENTINEL_MIN;
@@ -254,7 +264,14 @@ fn perturbation_mu_matches_hp_oracle_beyond_double_float() {
             let offy = py as f64 + 0.5 - 0.5 * h as f64;
             let mut c = view.center.clone();
             c.add_f64(offx * scale, -offy * scale);
-            let oracle = smooth_mu_hp(&c, params.max_iter as usize, bailout2, 2.0, 0.0, Formula::PowerMandelbrot);
+            let oracle = smooth_mu_hp(
+                &c,
+                params.max_iter as usize,
+                bailout2,
+                2.0,
+                0.0,
+                Formula::PowerMandelbrot,
+            );
 
             let mu = gpu[(py * w + px) as usize];
             let gpu_interior = mu >= MU_SENTINEL_MIN;
@@ -329,7 +346,14 @@ fn floatexp_scale_keeps_tier_b_alive_past_f64_underflow() {
             let mut c = view.center.clone();
             // Sub-f64 pixel offset: only add_scaled can express it (SPEC 3.6).
             c.add_scaled(offx, -offy, &view.scale);
-            let oracle = smooth_mu_hp(&c, params.max_iter as usize, bailout2, 2.0, 0.0, Formula::PowerMandelbrot);
+            let oracle = smooth_mu_hp(
+                &c,
+                params.max_iter as usize,
+                bailout2,
+                2.0,
+                0.0,
+                Formula::PowerMandelbrot,
+            );
 
             let mu = gpu[(py * w + px) as usize];
             let gpu_interior = mu >= MU_SENTINEL_MIN;
@@ -459,7 +483,14 @@ fn multibrot_p3_mu_matches_hp_oracle_at_deep_zoom() {
             let offy = py as f64 + 0.5 - 0.5 * h as f64;
             let mut c = view.center.clone();
             c.add_f64(offx * scale, -offy * scale);
-            let oracle = smooth_mu_hp(&c, params.max_iter as usize, bailout2, 3.0, 0.0, Formula::PowerMandelbrot);
+            let oracle = smooth_mu_hp(
+                &c,
+                params.max_iter as usize,
+                bailout2,
+                3.0,
+                0.0,
+                Formula::PowerMandelbrot,
+            );
 
             let mu = gpu[(py * w + px) as usize];
             let gpu_interior = mu >= MU_SENTINEL_MIN;
@@ -482,7 +513,10 @@ fn multibrot_p3_mu_matches_hp_oracle_at_deep_zoom() {
     eprintln!(
         "p3 deep oracle: class_ok={class_ok}/{class_total} escaped={escaped} close={close} worst={worst:.3}"
     );
-    assert!(escaped > 10, "too few escaping pixels to validate: {escaped}");
+    assert!(
+        escaped > 10,
+        "too few escaping pixels to validate: {escaped}"
+    );
     assert!(
         class_ok * 10 >= class_total * 9,
         "p3 classification agrees on only {class_ok}/{class_total}"
@@ -527,7 +561,14 @@ fn complex_p_direct_matches_hp_oracle_at_moderate_zoom() {
             let offy = py as f64 + 0.5 - 0.5 * h as f64;
             let mut c = view.center.clone();
             c.add_f64(offx * scale, -offy * scale);
-            let oracle = smooth_mu_hp(&c, params.max_iter as usize, bailout2, p_re, p_im, Formula::PowerMandelbrot);
+            let oracle = smooth_mu_hp(
+                &c,
+                params.max_iter as usize,
+                bailout2,
+                p_re,
+                p_im,
+                Formula::PowerMandelbrot,
+            );
 
             let mu = gpu[(py * w + px) as usize];
             let gpu_interior = mu >= MU_SENTINEL_MIN;
@@ -552,7 +593,10 @@ fn complex_p_direct_matches_hp_oracle_at_moderate_zoom() {
     eprintln!(
         "complex-p oracle: class_ok={class_ok}/{class_total} escaped={escaped} close={close} worst={worst:.3}"
     );
-    assert!(escaped > 10, "too few escaping pixels to validate: {escaped}");
+    assert!(
+        escaped > 10,
+        "too few escaping pixels to validate: {escaped}"
+    );
     assert!(
         class_ok * 20 >= class_total * 19,
         "complex-p classification agrees on only {class_ok}/{class_total}"
@@ -595,7 +639,14 @@ fn fractional_p_perturbation_matches_hp_oracle_at_deep_zoom() {
             let offy = py as f64 + 0.5 - 0.5 * h as f64;
             let mut c = view.center.clone();
             c.add_f64(offx * scale, -offy * scale);
-            let oracle = smooth_mu_hp(&c, params.max_iter as usize, bailout2, p_re, p_im, Formula::PowerMandelbrot);
+            let oracle = smooth_mu_hp(
+                &c,
+                params.max_iter as usize,
+                bailout2,
+                p_re,
+                p_im,
+                Formula::PowerMandelbrot,
+            );
 
             let mu = gpu[(py * w + px) as usize];
             let gpu_interior = mu >= MU_SENTINEL_MIN;
@@ -618,7 +669,10 @@ fn fractional_p_perturbation_matches_hp_oracle_at_deep_zoom() {
     eprintln!(
         "frac-p2.5 deep oracle: class_ok={class_ok}/{class_total} escaped={escaped} close={close} worst={worst:.3}"
     );
-    assert!(escaped > 10, "too few escaping pixels to validate: {escaped}");
+    assert!(
+        escaped > 10,
+        "too few escaping pixels to validate: {escaped}"
+    );
     assert!(
         class_ok * 10 >= class_total * 9,
         "frac-p classification agrees on only {class_ok}/{class_total}"
@@ -667,7 +721,14 @@ fn complex_p_perturbation_matches_hp_oracle_at_deep_zoom() {
             let offy = py as f64 + 0.5 - 0.5 * h as f64;
             let mut c = view.center.clone();
             c.add_f64(offx * scale, -offy * scale);
-            let oracle = smooth_mu_hp(&c, params.max_iter as usize, bailout2, p_re, p_im, Formula::PowerMandelbrot);
+            let oracle = smooth_mu_hp(
+                &c,
+                params.max_iter as usize,
+                bailout2,
+                p_re,
+                p_im,
+                Formula::PowerMandelbrot,
+            );
 
             let mu = gpu[(py * w + px) as usize];
             let gpu_interior = mu >= MU_SENTINEL_MIN;
@@ -690,7 +751,10 @@ fn complex_p_perturbation_matches_hp_oracle_at_deep_zoom() {
     eprintln!(
         "complex-p2+0.15i deep oracle: class_ok={class_ok}/{class_total} escaped={escaped} close={close} worst={worst:.3}"
     );
-    assert!(escaped > 10, "too few escaping pixels to validate: {escaped}");
+    assert!(
+        escaped > 10,
+        "too few escaping pixels to validate: {escaped}"
+    );
     assert!(
         class_ok * 10 >= class_total * 9,
         "complex-p classification agrees on only {class_ok}/{class_total}"
@@ -749,7 +813,13 @@ fn compare_sa(
     p_im: f64,
 ) -> (usize, usize, usize, usize, usize, f64, usize, f64) {
     // n_skip actually chosen for this view (recompute the orbit + SA on the CPU).
-    let orbit = ReferenceOrbit::compute(&view.center, params.max_iter as usize, p_re, p_im, Formula::PowerMandelbrot);
+    let orbit = ReferenceOrbit::compute(
+        &view.center,
+        params.max_iter as usize,
+        p_re,
+        p_im,
+        Formula::PowerMandelbrot,
+    );
     let n_skip = SeriesApprox::for_view(&orbit, p_re, p_im, scale, w, h, Formula::PowerMandelbrot)
         .map(|s| s.n_skip)
         .unwrap_or(0);
@@ -769,7 +839,14 @@ fn compare_sa(
             let offy = py as f64 + 0.5 - 0.5 * h as f64;
             let mut c = view.center.clone();
             c.add_f64(offx * scale, -offy * scale);
-            let oracle = smooth_mu_hp(&c, params.max_iter as usize, bailout2, p_re, p_im, Formula::PowerMandelbrot);
+            let oracle = smooth_mu_hp(
+                &c,
+                params.max_iter as usize,
+                bailout2,
+                p_re,
+                p_im,
+                Formula::PowerMandelbrot,
+            );
 
             let idx = (py * w + px) as usize;
             let mu = gpu_sa[idx];
@@ -801,7 +878,14 @@ fn compare_sa(
         }
     }
     (
-        n_skip, class_ok, class_total, escaped, close, worst, sab_close, sab_worst,
+        n_skip,
+        class_ok,
+        class_total,
+        escaped,
+        close,
+        worst,
+        sab_close,
+        sab_worst,
     )
 }
 
@@ -825,8 +909,14 @@ fn series_approx_matches_tier_b_and_oracle_p2() {
         "SA p2 1e8: n_skip={n_skip} class_ok={class_ok}/{class_total} escaped={escaped} \
          close={close} worst={worst:.3} sa_vs_b_close={sab_close} sa_vs_b_worst={sab_worst:.3}"
     );
-    assert!(n_skip >= 10, "SA did not skip a meaningful count: n_skip={n_skip}");
-    assert!(escaped > 10, "too few escaping pixels to validate: {escaped}");
+    assert!(
+        n_skip >= 10,
+        "SA did not skip a meaningful count: n_skip={n_skip}"
+    );
+    assert!(
+        escaped > 10,
+        "too few escaping pixels to validate: {escaped}"
+    );
     assert!(
         class_ok * 10 >= class_total * 9,
         "SA classification agrees on only {class_ok}/{class_total}"
@@ -863,8 +953,14 @@ fn series_approx_matches_tier_b_and_oracle_p3() {
         "SA p3 1e8: n_skip={n_skip} class_ok={class_ok}/{class_total} escaped={escaped} \
          close={close} worst={worst:.3} sa_vs_b_close={sab_close} sa_vs_b_worst={sab_worst:.3}"
     );
-    assert!(n_skip >= 10, "SA did not skip a meaningful count: n_skip={n_skip}");
-    assert!(escaped > 10, "too few escaping pixels to validate: {escaped}");
+    assert!(
+        n_skip >= 10,
+        "SA did not skip a meaningful count: n_skip={n_skip}"
+    );
+    assert!(
+        escaped > 10,
+        "too few escaping pixels to validate: {escaped}"
+    );
     assert!(
         class_ok * 10 >= class_total * 9,
         "p3 SA classification agrees on only {class_ok}/{class_total}"
@@ -892,7 +988,13 @@ fn series_approx_is_noop_when_too_shallow() {
         ..Default::default()
     };
     // Confirm SA really declined at this depth (otherwise the test is vacuous).
-    let orbit = ReferenceOrbit::compute(&view.center, params.max_iter as usize, 2.0, 0.0, Formula::PowerMandelbrot);
+    let orbit = ReferenceOrbit::compute(
+        &view.center,
+        params.max_iter as usize,
+        2.0,
+        0.0,
+        Formula::PowerMandelbrot,
+    );
     assert_eq!(
         SeriesApprox::for_view(&orbit, 2.0, 0.0, scale, w, h, Formula::PowerMandelbrot),
         None,
@@ -900,7 +1002,10 @@ fn series_approx_is_noop_when_too_shallow() {
     );
     let sa = render_mu_tier_sa(w, h, &view, &params, Tier::Perturb);
     let plain = render_mu_tier(w, h, &view, &params, Tier::Perturb);
-    assert_eq!(sa, plain, "SA path diverged from tier B when no skip applies");
+    assert_eq!(
+        sa, plain,
+        "SA path diverged from tier B when no skip applies"
+    );
 }
 
 #[test]
@@ -986,14 +1091,20 @@ fn de_channel_matches_direct_oracle() {
         }
     }
     eprintln!("DE tier A: checked={checked} close={close} worst_rel={worst:.4}");
-    assert!(checked > 10, "too few exterior pixels to validate: {checked}");
+    assert!(
+        checked > 10,
+        "too few exterior pixels to validate: {checked}"
+    );
     assert!(
         close * 20 >= checked * 17,
         "only {close}/{checked} DE pixels matched the oracle (worst rel {worst:.4})"
     );
     // A deep-interior pixel carries no DE.
     let center = ((h / 2) * w + w / 2) as usize;
-    assert!(rg[center][0] >= MU_SENTINEL_MIN, "center should be interior");
+    assert!(
+        rg[center][0] >= MU_SENTINEL_MIN,
+        "center should be interior"
+    );
     assert_eq!(rg[center][1], 0.0, "interior DE must be 0");
 }
 
@@ -1041,7 +1152,10 @@ fn de_perturb_matches_direct_oracle_at_moderate_zoom() {
         }
     }
     eprintln!("DE tier B: checked={checked} close={close} worst_rel={worst:.4}");
-    assert!(checked > 10, "too few exterior pixels to validate: {checked}");
+    assert!(
+        checked > 10,
+        "too few exterior pixels to validate: {checked}"
+    );
     // The bulk must match; near-boundary slow-escape pixels have huge |dz| where
     // floatexp and the f64 oracle legitimately diverge (a shading heuristic, not
     // an exact count).
@@ -1096,10 +1210,16 @@ fn glitch_count_zero_on_good_reference_positive_without_rebasing() {
         ..params
     };
     let bad = render_glitch_count_tier(w, h, &view, &bad_params, Tier::Perturb);
-    eprintln!("glitch counts: good(rebasing)={good} bad(no rebasing)={bad} of {}", w * h);
+    eprintln!(
+        "glitch counts: good(rebasing)={good} bad(no rebasing)={bad} of {}",
+        w * h
+    );
     // Well-referenced (rebasing on): rebasing fires long before the Pauldelbrot
     // ratio, so no residual glitch survives.
-    assert_eq!(good, 0, "well-referenced deep view should have 0 glitches, got {good}");
+    assert_eq!(
+        good, 0,
+        "well-referenced deep view should have 0 glitches, got {good}"
+    );
     // Rebasing off: many pixels glitch (the whole point of the instrumentation).
     assert!(
         bad > good,
@@ -1225,7 +1345,10 @@ fn burning_ship_perturbation_matches_hp_oracle_at_deep_zoom() {
     eprintln!(
         "burning-ship 1e5 oracle: class_ok={class_ok}/{class_total} escaped={escaped} close={close} worst={worst:.3}"
     );
-    assert!(escaped > 10, "too few escaping pixels to validate: {escaped}");
+    assert!(
+        escaped > 10,
+        "too few escaping pixels to validate: {escaped}"
+    );
     // Set membership must agree everywhere (the strong correctness signal).
     assert!(
         class_ok * 10 >= class_total * 9,
@@ -1267,7 +1390,10 @@ fn tricorn_perturbation_matches_hp_oracle_at_deep_zoom() {
     eprintln!(
         "tricorn 1e6 oracle: class_ok={class_ok}/{class_total} escaped={escaped} close={close} worst={worst:.3}"
     );
-    assert!(escaped > 10, "too few escaping pixels to validate: {escaped}");
+    assert!(
+        escaped > 10,
+        "too few escaping pixels to validate: {escaped}"
+    );
     assert!(
         class_ok * 10 >= class_total * 9,
         "classification agrees on only {class_ok}/{class_total}"
@@ -1304,7 +1430,10 @@ fn phoenix_perturbation_matches_hp_oracle_at_deep_zoom() {
     eprintln!(
         "phoenix 1e5 oracle: class_ok={class_ok}/{class_total} escaped={escaped} close={close} worst={worst:.3}"
     );
-    assert!(escaped > 10, "too few escaping pixels to validate: {escaped}");
+    assert!(
+        escaped > 10,
+        "too few escaping pixels to validate: {escaped}"
+    );
     assert!(
         class_ok * 10 >= class_total * 9,
         "classification agrees on only {class_ok}/{class_total}"
@@ -1388,7 +1517,10 @@ fn polynomial_perturbation_matches_hp_oracle_at_deep_zoom() {
     eprintln!(
         "cubic 1e5 oracle: class_ok={class_ok}/{class_total} escaped={escaped} close={close} worst={worst:.3}"
     );
-    assert!(escaped > 10, "too few escaping pixels to validate: {escaped}");
+    assert!(
+        escaped > 10,
+        "too few escaping pixels to validate: {escaped}"
+    );
     assert!(
         class_ok * 10 >= class_total * 9,
         "classification agrees on only {class_ok}/{class_total}"
@@ -1567,7 +1699,10 @@ fn nova_direct_matches_hp_oracle() {
     eprintln!(
         "nova oracle: class_ok={class_ok}/{class_total} converged={converged} root_ok={root_ok} sub_close={sub_close} worst_sub={worst:.4}"
     );
-    assert!(converged > 40, "too few converged pixels to validate: {converged}");
+    assert!(
+        converged > 40,
+        "too few converged pixels to validate: {converged}"
+    );
     assert!(
         class_ok * 20 >= class_total * 19,
         "nova classification agrees on only {class_ok}/{class_total}"
@@ -1628,7 +1763,10 @@ fn magnet_direct_matches_hp_oracle() {
     eprintln!(
         "magnet oracle: class_ok={class_ok}/{class_total} stopped={stopped} close={close} worst={worst:.3}"
     );
-    assert!(stopped > 20, "too few stopping pixels to validate: {stopped}");
+    assert!(
+        stopped > 20,
+        "too few stopping pixels to validate: {stopped}"
+    );
     assert!(
         class_ok * 20 >= class_total * 19,
         "magnet classification agrees on only {class_ok}/{class_total}"
@@ -1636,6 +1774,159 @@ fn magnet_direct_matches_hp_oracle() {
     assert!(
         close * 10 >= stopped * 9,
         "only {close}/{stopped} magnet counts matched the oracle (worst {worst:.3})"
+    );
+}
+
+#[test]
+fn nova_perturbation_matches_hp_oracle_at_deep_zoom() {
+    // Nova at ~1e6 zoom on the real-axis basin junction (the root-1 basin meets the
+    // two complex-conjugate root basins), past the f32 tier-A wall. The convergence-
+    // perturbation kernel (solve_perturb_nova: telescoped delta d' = (2/3)d + dc -
+    // (1/3) d(2Z+d)/(Z^2 z^2), no rebasing, reference/delta step tracked apart) is
+    // the only thing holding the three-basin structure. It must reproduce the
+    // BigFloat nova_mu_hp oracle over a grid: (1) classification (converged vs
+    // black), (2) root basin (integer part of mu), (3) the cyclic smooth sub-count
+    // (fractional part). This is the headline deep-zoom validation for Nova.
+    let (w, h) = (64u32, 64u32);
+    let scale = (2.6 / 1280.0) / 1.0e6;
+    let view = ViewState::at(-1.40, 0.0, scale);
+    let params = RenderParams {
+        max_iter: 800,
+        formula: Formula::Nova,
+        ..Default::default()
+    };
+    let bailout2 = (params.bailout * params.bailout) as f64;
+    let gpu = render_mu_tier(w, h, &view, &params, Tier::Perturb);
+    const MU_SENTINEL_MIN: f32 = 0.5e30;
+
+    let stride = 4u32;
+    let (mut converged, mut root_ok, mut sub_close, mut class_ok, mut class_total) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut basins = std::collections::HashSet::new();
+    let mut worst = 0.0f64;
+    for py in (0..h).step_by(stride as usize) {
+        for px in (0..w).step_by(stride as usize) {
+            let offx = px as f64 + 0.5 - 0.5 * w as f64;
+            let offy = py as f64 + 0.5 - 0.5 * h as f64;
+            let mut c = view.center.clone();
+            c.add_f64(offx * scale, -offy * scale);
+            let oracle = nova_mu_hp(&c, params.max_iter as usize, bailout2);
+            let mu = gpu[(py * w + px) as usize];
+            let gpu_interior = mu >= MU_SENTINEL_MIN;
+            class_total += 1;
+            if gpu_interior == oracle.is_none() {
+                class_ok += 1;
+            }
+            if let (false, Some(o)) = (gpu_interior, oracle) {
+                converged += 1;
+                basins.insert(o.floor() as i64);
+                if (mu.floor() as i64) == (o.floor() as i64) {
+                    root_ok += 1;
+                }
+                let (sg, so) = (mu as f64 - mu.floor() as f64, o - o.floor());
+                let d = (sg - so).abs();
+                let d = d.min(1.0 - d); // cyclic band
+                worst = worst.max(d);
+                if d < 0.1 {
+                    sub_close += 1;
+                }
+            }
+        }
+    }
+    eprintln!(
+        "nova 1e6 oracle: class_ok={class_ok}/{class_total} converged={converged} root_ok={root_ok} sub_close={sub_close} basins={} worst_sub={worst:.4}",
+        basins.len()
+    );
+    assert!(
+        converged > 40,
+        "too few converged pixels to validate: {converged}"
+    );
+    // Genuine multi-basin structure (not a degenerate single-basin window).
+    assert!(
+        basins.len() >= 2,
+        "window lacks basin diversity: {}",
+        basins.len()
+    );
+    assert!(
+        class_ok * 20 >= class_total * 19,
+        "nova deep classification agrees on only {class_ok}/{class_total}"
+    );
+    assert!(
+        root_ok * 20 >= converged * 19,
+        "nova deep root basin agrees on only {root_ok}/{converged}"
+    );
+    assert!(
+        sub_close * 10 >= converged * 9,
+        "only {sub_close}/{converged} nova deep sub-counts matched (worst {worst:.4})"
+    );
+}
+
+#[test]
+fn magnet_perturbation_matches_hp_oracle_at_deep_zoom() {
+    // Magnet I at ~1e6 zoom on a pure-convergence window (c ~ (1.56, 1.32), a
+    // metallic bulb interior with a smooth convergence-count gradient and no escape
+    // pixels), past the f32 tier-A wall. The convergence-perturbation kernel
+    // (solve_perturb_magnet: dN = 2Zd+d^2+dc, dD = 2d+dc, dR = (dN-R_Z dD)/(D_Z+dD),
+    // d' = dR(2R_Z+dR); C rides in as the center_df uniform since it sits
+    // nonlinearly in the map) must reproduce the BigFloat magnet_mu_hp oracle: both
+    // classification and the smooth convergence count. A pure-convergence window is
+    // chosen deliberately: escape counts near the converge/escape boundary are
+    // chaotically sensitive to sub-pixel c (the same boundary-resolution limit the
+    // Tricorn/Burning-Ship deep tests document, worst ~190), whereas the smooth
+    // convergence gradient isolates the delta's accuracy. Escape classification is
+    // exercised by magnet_direct_matches_hp_oracle.
+    let (w, h) = (64u32, 64u32);
+    let scale = (2.6 / 1280.0) / 1.0e6;
+    let view = ViewState::at(1.56, 1.32, scale);
+    let params = RenderParams {
+        max_iter: 800,
+        formula: Formula::Magnet,
+        ..Default::default()
+    };
+    let bailout2 = (params.bailout * params.bailout) as f64;
+    let gpu = render_mu_tier(w, h, &view, &params, Tier::Perturb);
+    const MU_SENTINEL_MIN: f32 = 0.5e30;
+
+    let stride = 4u32;
+    let (mut stopped, mut close, mut class_ok, mut class_total) = (0usize, 0usize, 0usize, 0usize);
+    let mut worst = 0.0f64;
+    for py in (0..h).step_by(stride as usize) {
+        for px in (0..w).step_by(stride as usize) {
+            let offx = px as f64 + 0.5 - 0.5 * w as f64;
+            let offy = py as f64 + 0.5 - 0.5 * h as f64;
+            let mut c = view.center.clone();
+            c.add_f64(offx * scale, -offy * scale);
+            let oracle = magnet_mu_hp(&c, params.max_iter as usize, bailout2);
+            let mu = gpu[(py * w + px) as usize];
+            let gpu_interior = mu >= MU_SENTINEL_MIN;
+            class_total += 1;
+            if gpu_interior == oracle.is_none() {
+                class_ok += 1;
+            }
+            if let (false, Some(o)) = (gpu_interior, oracle) {
+                stopped += 1;
+                let diff = (mu as f64 - o).abs();
+                worst = worst.max(diff);
+                if diff < 2.0 {
+                    close += 1;
+                }
+            }
+        }
+    }
+    eprintln!(
+        "magnet 1e6 oracle: class_ok={class_ok}/{class_total} stopped={stopped} close={close} worst={worst:.3}"
+    );
+    assert!(
+        stopped > 40,
+        "too few stopping pixels to validate: {stopped}"
+    );
+    assert!(
+        class_ok * 10 >= class_total * 9,
+        "magnet deep classification agrees on only {class_ok}/{class_total}"
+    );
+    assert!(
+        close * 10 >= stopped * 9,
+        "only {close}/{stopped} magnet deep counts matched the oracle (worst {worst:.3})"
     );
 }
 
