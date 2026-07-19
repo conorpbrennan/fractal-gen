@@ -321,6 +321,103 @@ impl Palette {
         }
     }
 
+    /// Sekino's ColorUp scheme (sekinoworld.com/fractal/coloring.htm):
+    /// darkred -> amber with power easing, colour fraction t = s^q. Power 4
+    /// per the site's Figure 8, which hugs C1 and sweeps late into C2.
+    pub fn sekino_up() -> Self {
+        Self {
+            cyclic: false,
+            stops: sekino_segment(SEKINO_DARKRED, SEKINO_AMBER, 4.0, 0.0, 1.0, true, 16),
+        }
+    }
+
+    /// Sekino's ColorDn scheme: the mirrored ramp, t = (1-s)^q. Starts at
+    /// amber and settles into darkred with the same late sweep reversed.
+    pub fn sekino_dn() -> Self {
+        Self {
+            cyclic: false,
+            stops: sekino_segment(SEKINO_AMBER, SEKINO_DARKRED, 4.0, 0.0, 1.0, false, 16),
+        }
+    }
+
+    /// Sekino's ColorWave scheme: one triangular wave, ColorUp then ColorDn
+    /// (darkred -> amber -> darkred), power 1.8 per the site's Figure 10.
+    /// His `freq` parameter is the palette repeat count, which this renderer
+    /// already expresses through `color_density`.
+    pub fn sekino_wave() -> Self {
+        let q = 1.8;
+        let mut stops = sekino_segment(SEKINO_DARKRED, SEKINO_AMBER, q, 0.0, 0.5, true, 8);
+        let down = sekino_segment(SEKINO_AMBER, SEKINO_DARKRED, q, 0.5, 1.0, false, 8);
+        stops.extend(down.into_iter().skip(1));
+        Self {
+            cyclic: true,
+            stops,
+        }
+    }
+
+    /// Sekino's ColorWave6 scheme: a closed loop through six colours,
+    /// alternating ColorUp and ColorDn easing per segment (his documented
+    /// example: darkerred, altred, altpurple, sky, tea, amber with power 1).
+    pub fn sekino_wave6() -> Self {
+        let colors = [
+            SEKINO_DARKERRED,
+            SEKINO_ALTRED,
+            SEKINO_ALTPURPLE,
+            SEKINO_SKY,
+            SEKINO_TEA,
+            SEKINO_AMBER,
+        ];
+        let q = 1.0;
+        let mut stops: Vec<Stop> = Vec::new();
+        for k in 0..6 {
+            let a = colors[k];
+            let b = colors[(k + 1) % 6];
+            let p0 = k as f32 / 6.0;
+            let p1 = (k + 1) as f32 / 6.0;
+            let seg = sekino_segment(a, b, q, p0, p1, k % 2 == 0, 8);
+            stops.extend(seg.into_iter().skip(if k == 0 { 0 } else { 1 }));
+        }
+        Self {
+            cyclic: true,
+            stops,
+        }
+    }
+
+    /// Sekino's black-white divergence scheme: even divergence index black,
+    /// odd white. Two hard-edged bands; the fract() wrap in the shade pass
+    /// supplies the white -> black jump, and shipping density 0.5 gives one
+    /// palette period per two iterations, i.e. parity alternation.
+    pub fn sekino_bw() -> Self {
+        Self::hard_bands([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+    }
+
+    /// Sekino's red-blue convergence scheme: alternating red and blue bands,
+    /// as used for interiors where the orbit converges. Same banding shape as
+    /// [`Palette::sekino_bw`].
+    pub fn sekino_rb() -> Self {
+        Self::hard_bands([1.0, 0.0, 0.0], [0.0, 0.0, 1.0])
+    }
+
+    /// Two equal bands of `a` then `b` with a near-instant transition at the
+    /// midpoint (one LUT texel wide at the baked resolution).
+    fn hard_bands(a: [f32; 3], b: [f32; 3]) -> Self {
+        Self {
+            cyclic: false,
+            stops: vec![
+                Stop { pos: 0.0, srgb: a },
+                Stop {
+                    pos: 0.4995,
+                    srgb: a,
+                },
+                Stop {
+                    pos: 0.5005,
+                    srgb: b,
+                },
+                Stop { pos: 1.0, srgb: b },
+            ],
+        }
+    }
+
     /// The shipped default palettes as `(name, palette, density)` tuples,
     /// offered in the editor's load dropdown. Colours are authored for OKLab
     /// interpolation (dataviz guidance, SPEC 6): even luminance progression,
@@ -336,6 +433,12 @@ impl Palette {
             ("Neon", Palette::neon(), 0.03),
             ("Cosmic", Palette::cosmic(), 0.03),
             ("Contour", Palette::contour(), 0.03),
+            ("Sekino BW", Palette::sekino_bw(), 0.5),
+            ("Sekino RB", Palette::sekino_rb(), 0.5),
+            ("Sekino Up", Palette::sekino_up(), 0.03),
+            ("Sekino Dn", Palette::sekino_dn(), 0.03),
+            ("Sekino Wave", Palette::sekino_wave(), 0.03),
+            ("Sekino Wave6", Palette::sekino_wave6(), 0.03),
         ]
     }
 
@@ -379,6 +482,48 @@ impl Palette {
         let f = (t - stops[lo].pos) / span;
         lerp3(lab[lo], lab[hi], f)
     }
+}
+
+// Sekino's named colours (sekinoworld.com/fractal/coloring.htm), authored as
+// 0-255 display RGB on the site. darkerred, sky, and tea appear in his
+// ColorWave6 example without RGB definitions; these are conventional values
+// chosen to match the names (darker-than-darkred, sky blue, tea green).
+const SEKINO_DARKRED: [f32; 3] = [170.0 / 255.0, 0.0, 0.0];
+const SEKINO_AMBER: [f32; 3] = [255.0 / 255.0, 225.0 / 255.0, 140.0 / 255.0];
+const SEKINO_ALTRED: [f32; 3] = [255.0 / 255.0, 50.0 / 255.0, 50.0 / 255.0];
+const SEKINO_ALTPURPLE: [f32; 3] = [200.0 / 255.0, 0.0, 220.0 / 255.0];
+const SEKINO_DARKERRED: [f32; 3] = [110.0 / 255.0, 0.0, 0.0];
+const SEKINO_SKY: [f32; 3] = [135.0 / 255.0, 206.0 / 255.0, 235.0 / 255.0];
+const SEKINO_TEA: [f32; 3] = [208.0 / 255.0, 240.0 / 255.0, 192.0 / 255.0];
+
+/// Sample one Sekino power-eased segment from colour `a` to `b` over palette
+/// positions [p0, p1] as `n + 1` stops. `up` selects ColorUp easing (colour
+/// fraction s^q) versus ColorDn (1 - (1-s)^q). Sekino interpolates in display
+/// RGB, so stop colours are lerped in sRGB; the dense sampling keeps the
+/// pipeline's OKLab stop-to-stop interpolation faithful to his curves.
+fn sekino_segment(
+    a: [f32; 3],
+    b: [f32; 3],
+    q: f32,
+    p0: f32,
+    p1: f32,
+    up: bool,
+    n: u32,
+) -> Vec<Stop> {
+    (0..=n)
+        .map(|i| {
+            let s = i as f32 / n as f32;
+            let f = if up {
+                s.powf(q)
+            } else {
+                1.0 - (1.0 - s).powf(q)
+            };
+            Stop {
+                pos: p0 + (p1 - p0) * s,
+                srgb: lerp3(a, b, f),
+            }
+        })
+        .collect()
 }
 
 /// Author an sRGB stop from OKLCh (lightness, chroma, hue in degrees) by going
@@ -559,6 +704,154 @@ mod tests {
                     close(a[k], b[k], 1e-3),
                     "{name}: cyclic seam, endpoint OKLab differs at {k}: {a:?} vs {b:?}"
                 );
+            }
+        }
+    }
+
+    const DARKRED: [f32; 3] = [170.0 / 255.0, 0.0, 0.0];
+    const AMBER: [f32; 3] = [1.0, 225.0 / 255.0, 140.0 / 255.0];
+
+    fn close3(a: [f32; 3], b: [f32; 3], eps: f32) -> bool {
+        (0..3).all(|k| close(a[k], b[k], eps))
+    }
+
+    #[test]
+    fn builtins_expose_sekino_schemes() {
+        let names: Vec<&str> = Palette::builtins().iter().map(|(n, _, _)| *n).collect();
+        for expected in [
+            "Sekino BW",
+            "Sekino RB",
+            "Sekino Up",
+            "Sekino Dn",
+            "Sekino Wave",
+            "Sekino Wave6",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "builtins() must list {expected}; got {names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sekino_up_follows_power_curve() {
+        let pal = Palette::sekino_up();
+        let first = pal.stops.first().unwrap();
+        let last = pal.stops.last().unwrap();
+        assert!(close3(first.srgb, DARKRED, 1e-4), "{:?}", first.srgb);
+        assert!(close3(last.srgb, AMBER, 1e-4), "{:?}", last.srgb);
+        // ColorUp with power q: colour fraction at s is s^q, so the midpoint
+        // stop must sit at lerp(C1, C2, 0.5^4), not the halfway colour.
+        let mid = pal
+            .stops
+            .iter()
+            .find(|s| close(s.pos, 0.5, 1e-4))
+            .expect("stop at pos 0.5");
+        let want = lerp3(DARKRED, AMBER, 0.5f32.powf(4.0));
+        assert!(close3(mid.srgb, want, 1e-4), "{:?} vs {want:?}", mid.srgb);
+    }
+
+    #[test]
+    fn sekino_dn_reverses_ramp() {
+        let pal = Palette::sekino_dn();
+        let first = pal.stops.first().unwrap();
+        let last = pal.stops.last().unwrap();
+        assert!(close3(first.srgb, AMBER, 1e-4), "{:?}", first.srgb);
+        assert!(close3(last.srgb, DARKRED, 1e-4), "{:?}", last.srgb);
+    }
+
+    #[test]
+    fn sekino_wave_peaks_at_midpoint_and_is_symmetric() {
+        let pal = Palette::sekino_wave();
+        assert!(pal.cyclic);
+        assert!(close3(pal.stops.first().unwrap().srgb, DARKRED, 1e-4));
+        assert!(close3(pal.stops.last().unwrap().srgb, DARKRED, 1e-4));
+        let peak = pal
+            .stops
+            .iter()
+            .find(|s| close(s.pos, 0.5, 1e-4))
+            .expect("stop at pos 0.5");
+        assert!(close3(peak.srgb, AMBER, 1e-4), "{:?}", peak.srgb);
+        // Triangular wave: the down half mirrors the up half.
+        for s in &pal.stops {
+            if s.pos > 0.5 + 1e-4 {
+                break;
+            }
+            let mirror = pal
+                .stops
+                .iter()
+                .find(|m| close(m.pos, 1.0 - s.pos, 1e-4))
+                .expect("mirrored stop");
+            assert!(
+                close3(s.srgb, mirror.srgb, 1e-4),
+                "pos {}: {:?} vs {:?}",
+                s.pos,
+                s.srgb,
+                mirror.srgb
+            );
+        }
+    }
+
+    #[test]
+    fn sekino_wave6_visits_six_colors_and_closes() {
+        let pal = Palette::sekino_wave6();
+        assert!(pal.cyclic);
+        // The six anchor colours sit at pos k/6 and the loop closes on C1.
+        let anchors: Vec<[f32; 3]> = (0..=6)
+            .map(|k| {
+                pal.stops
+                    .iter()
+                    .find(|s| close(s.pos, k as f32 / 6.0, 1e-4))
+                    .unwrap_or_else(|| panic!("stop at pos {k}/6"))
+                    .srgb
+            })
+            .collect();
+        assert!(close3(anchors[0], anchors[6], 1e-4), "loop must close");
+        // All six anchors are distinct colours.
+        for a in 0..6 {
+            for b in (a + 1)..6 {
+                assert!(
+                    !close3(anchors[a], anchors[b], 1e-3),
+                    "anchors {a} and {b} coincide: {:?}",
+                    anchors[a]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sekino_bw_alternates_black_white() {
+        let (pal, density) = (Palette::sekino_bw(), 0.5);
+        let lut = pal.bake_lut(1024);
+        // Band centres: first half black, second half white (linear RGB).
+        assert!(close3(
+            [lut[256][0], lut[256][1], lut[256][2]],
+            [0.0; 3],
+            1e-3
+        ));
+        assert!(close3(
+            [lut[768][0], lut[768][1], lut[768][2]],
+            [1.0; 3],
+            1e-3
+        ));
+        // Parity alternation needs one palette period per 2 iterations.
+        assert!(close(density, 0.5, 1e-6));
+    }
+
+    #[test]
+    fn sekino_rb_alternates_red_blue() {
+        let lut = Palette::sekino_rb().bake_lut(1024);
+        let red = srgb_to_linear([1.0, 0.0, 0.0]);
+        let blue = srgb_to_linear([0.0, 0.0, 1.0]);
+        assert!(close3([lut[256][0], lut[256][1], lut[256][2]], red, 1e-3));
+        assert!(close3([lut[768][0], lut[768][1], lut[768][2]], blue, 1e-3));
+    }
+
+    #[test]
+    fn sekino_parity_builtins_ship_density_half() {
+        for (name, _, density) in Palette::builtins() {
+            if name == "Sekino BW" || name == "Sekino RB" {
+                assert!(close(density, 0.5, 1e-6), "{name}: density {density}");
             }
         }
     }

@@ -121,12 +121,25 @@ fn main() {
         let im = env_f64("CENTER_IM").unwrap_or(cim);
         view = ViewState::at(re, im, view.scale.to_f64() / zoom);
     }
-    // Nova encodes the root index in mu's integer part; density = 1/3 puts each of
-    // the three root basins in its own third of the palette (distinct petals).
-    let color_density = if formula == Formula::Nova {
-        1.0 / 3.0
-    } else {
-        DEFAULT_DENSITY
+    // Optional PALETTE env var: pick a builtin by name (case-insensitive) and
+    // take its shipped density. Otherwise: Nova encodes the root index in mu's
+    // integer part; density = 1/3 puts each of the three root basins in its own
+    // third of the palette (distinct petals).
+    let builtin = std::env::var("PALETTE").ok().and_then(|want| {
+        Palette::builtins()
+            .into_iter()
+            .find(|(name, _, _)| name.eq_ignore_ascii_case(&want))
+    });
+    let (palette, color_density) = match builtin {
+        Some((_, pal, density)) => (pal, density),
+        None => (
+            Palette::default_cyclic(),
+            if formula == Formula::Nova {
+                1.0 / 3.0
+            } else {
+                DEFAULT_DENSITY
+            },
+        ),
     };
     let params = RenderParams {
         max_iter: 1500,
@@ -140,7 +153,7 @@ fn main() {
         ..Default::default()
     };
 
-    let rgba = render_to_rgba(w, h, &view, &params, &Palette::default_cyclic());
+    let rgba = render_to_rgba(w, h, &view, &params, &palette);
     write_bmp(Path::new(&path), w, h, &rgba).expect("write bmp");
     println!("wrote {path} ({w}x{h}) formula={}", formula.label());
 }

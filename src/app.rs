@@ -272,7 +272,7 @@ impl App {
                 ui.separator();
                 ui.label("Colour");
                 ui.add(
-                    egui::Slider::new(&mut self.params.color_density, 0.001..=0.2)
+                    egui::Slider::new(&mut self.params.color_density, 0.001..=0.5)
                         .logarithmic(true)
                         .text("density"),
                 );
