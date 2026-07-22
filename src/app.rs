@@ -27,7 +27,7 @@ use crate::color::{Palette, Stop};
 use crate::formula::Formula;
 use crate::palette_io::PaletteDoc;
 use crate::persist;
-use crate::reference::{adaptive_max_iter, prec_bits, tier_for_zoom, Tier};
+use crate::reference::{adaptive_max_iter, prec_bits, select_tier, Tier};
 use crate::renderer::{RenderParams, Renderer};
 use crate::view::{self, ViewState};
 
@@ -178,12 +178,19 @@ impl App {
 
                 ui.collapsing("Debug", |ui| {
                     let zoom = self.view.zoom_log10();
-                    let tier = match tier_for_zoom(zoom) {
+                    let tier = match select_tier(
+                        self.params.formula,
+                        zoom,
+                        f64::from(self.params.p_re),
+                        f64::from(self.params.p_im),
+                    ) {
                         Tier::Direct => "A (direct f32)",
                         Tier::Perturb => "B (perturbation)",
                     };
                     ui.label(format!("tier: {tier}"));
                     ui.label(format!("zoom: 10^{zoom:.2}"));
+                    let (cre, cim) = self.view.center.to_f64_parts();
+                    ui.label(format!("center: {cre:.15}, {cim:.15}"));
                     ui.label(format!("precision: {} bits", prec_bits(zoom)));
                     ui.label(format!("max_iter: {}", self.params.max_iter));
                     ui.label(format!("formula: {}", self.params.formula.label()));

@@ -13,7 +13,7 @@ use winit::window::Window;
 use crate::caps::{run_precision_benchmark, GpuCapabilities, RenderProfile};
 use crate::color::{self, Palette};
 use crate::formula::Formula;
-use crate::reference::{tier_for_zoom, ReferenceOrbit, Tier};
+use crate::reference::{select_reference, select_tier, ReferenceOrbit, Tier};
 use crate::series::SeriesApprox;
 use crate::view::{Resolution, ViewState};
 
@@ -63,6 +63,12 @@ pub(crate) struct Uniforms {
     // field carries. Appended as a fresh 16-byte `vec4` block (offset 160), so it
     // does not disturb the `sa_exp1[3]` debug-flag packing or any existing offset.
     center_df: [f32; 4],
+    // Reference offset `centre - reference point` as a double-float complex
+    // (re_hi, re_lo, im_hi, im_lo), plane units. Tier B adds it into each pixel's
+    // `dc` so deltas are measured from the (possibly off-centre) reference point
+    // chosen by `reference::select_reference`. Zero for a centre reference.
+    // Appended as a fresh 16-byte `vec4` block (offset 176) -> struct is 192 B.
+    ref_off_df: [f32; 4],
 }
 
 /// Split a complex `f64` coefficient into floatexp GPU form: a packed
@@ -86,6 +92,7 @@ impl Uniforms {
         tier: Tier,
         ref_len: u32,
         sa: Option<&SeriesApprox>,
+        ref_center_off: [f64; 2],
     ) -> Self {
         let c = view.center_f64();
         // Encode `scale` as floatexp: a normalized double-float mantissa plus an
@@ -138,9 +145,19 @@ impl Uniforms {
             sa_exp0,
             sa_exp1,
             center_df: {
-                let cr = crate::reference::split_f64(c.re);
-                let ci = crate::reference::split_f64(c.im);
+                // center_df carries the reference point = centre - ref_center_off
+                // (Magnet reads it as its parameter C; ref_center_off is 0 for a
+                // centre reference, leaving this the view centre as before).
+                let rp_re = c.re - ref_center_off[0];
+                let rp_im = c.im - ref_center_off[1];
+                let cr = crate::reference::split_f64(rp_re);
+                let ci = crate::reference::split_f64(rp_im);
                 [cr[0], cr[1], ci[0], ci[1]]
+            },
+            ref_off_df: {
+                let rr = crate::reference::split_f64(ref_center_off[0]);
+                let ri = crate::reference::split_f64(ref_center_off[1]);
+                [rr[0], rr[1], ri[0], ri[1]]
             },
         }
     }
@@ -886,17 +903,16 @@ impl Renderer {
         egui_ctx: &egui::Context,
         egui_output: egui::FullOutput,
     ) {
-        // All powers now have a deep-zoom (tier B) kernel: integer p uses the
-        // finite binomial delta, fractional/complex p the expm1/log1p closed
-        // form (SPEC 3.3). Tier follows zoom depth for every p.
-        // Tier 3 rational maps (Nova/Magnet) now deep-zoom too via their
-        // convergence-perturbation kernels; only the Tier 4 transcendental maps
-        // (SinZ/ExpZ) lack a tier-B kernel and stay pinned to tier A (has_deep_zoom).
-        let tier = if params.formula.has_deep_zoom() {
-            tier_for_zoom(view.zoom_log10())
-        } else {
-            Tier::Direct
-        };
+        // Formula/power-aware tier pick (reference::select_tier): maps without a
+        // tier-B kernel (Tier 4 SinZ/ExpZ) stay on tier A; the power map with a
+        // non-integer p switches to tier B early because its f32 direct kernel
+        // (cpow_c) is fuzzy; integer p and the other families follow zoom depth.
+        let tier = select_tier(
+            params.formula,
+            view.zoom_log10(),
+            f64::from(params.p_re),
+            f64::from(params.p_im),
+        );
         let probe = Uniforms::build(
             view,
             params,
@@ -905,6 +921,7 @@ impl Renderer {
             tier,
             0,
             None,
+            [0.0, 0.0],
         );
         let key = SolveKey::from_uniforms(&probe);
         let need_solve = view_changed || self.solved_key != Some(key);
@@ -912,8 +929,22 @@ impl Renderer {
         // Tier B needs a reference orbit for this centre; recompute+upload it
         // only when we are actually going to solve.
         let uniforms = if need_solve && tier == Tier::Perturb {
-            let orbit = ReferenceOrbit::compute(
+            // Reference-point selection: anchor the reference on a long-bounded
+            // point within the view (not necessarily the centre) so boundary
+            // views do not fuzz (reference::select_reference).
+            let ref_choice = select_reference(
                 &view.center,
+                view.scale.to_f64(),
+                self.config.width,
+                self.config.height,
+                params.max_iter as usize,
+                (params.bailout * params.bailout) as f64,
+                params.p_re as f64,
+                params.p_im as f64,
+                params.formula,
+            );
+            let orbit = ReferenceOrbit::compute(
+                &ref_choice.point,
                 params.max_iter as usize,
                 params.p_re as f64,
                 params.p_im as f64,
@@ -935,6 +966,8 @@ impl Renderer {
                 self.config.width,
                 self.config.height,
                 params.formula,
+                ref_choice.center_off_re,
+                ref_choice.center_off_im,
             );
             Uniforms::build(
                 view,
@@ -944,6 +977,7 @@ impl Renderer {
                 tier,
                 self.ref_len,
                 sa.as_ref(),
+                [ref_choice.center_off_re, ref_choice.center_off_im],
             )
         } else {
             if tier == Tier::Direct {
@@ -973,28 +1007,65 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("enc") });
 
         // --- solve pass (writes mu; only when geometry changed) ---
+        // Split into horizontal bands, each its own submit with a device.poll
+        // between, so no single submit exceeds the GPU watchdog (TDR) budget.
+        // A full-screen tier-B (perturbation) solve -- especially the heavy
+        // complex/fractional-power kernel -- can run far past the ~2s Windows TDR
+        // limit in one dispatch and lose the device (M8 TDR chunking did this for
+        // the headless path only). Bands write disjoint pixels via the scissor
+        // rect (band 0 clears the whole target, the rest load it), so the result
+        // is bit-identical to a single dispatch. The band count is adaptive in
+        // width*height*max_iter so per-submit cost stays bounded at any
+        // resolution/depth; only geometry-change frames pay it (cycling skips
+        // the solve entirely).
         if need_solve {
+            // Worst-case pixel-iterations per submit before splitting. Tuned well
+            // under the TDR budget for the expensive complex tier-B kernel.
+            const SOLVE_BAND_BUDGET: u64 = 50_000_000;
             let mu_view = self
                 .mu_texture
                 .create_view(&wgpu::TextureViewDescriptor::default());
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("solve-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &mu_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            pass.set_pipeline(&self.solve_pipeline);
-            pass.set_bind_group(0, &self.solve_bind_group, &[]);
-            pass.draw(0..3, 0..1);
-            drop(pass);
+            let h = self.config.height.max(1);
+            let work = u64::from(self.config.width)
+                * u64::from(self.config.height)
+                * u64::from(params.max_iter.max(1));
+            let bands = ((work / SOLVE_BAND_BUDGET).max(1) as u32).min(h);
+            for band in 0..bands {
+                let y0 = band * h / bands;
+                let y1 = (band + 1) * h / bands;
+                let load = if band == 0 {
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                } else {
+                    wgpu::LoadOp::Load
+                };
+                let mut enc =
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("solve-band-enc"),
+                        });
+                {
+                    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("solve-band"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &mu_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    });
+                    pass.set_pipeline(&self.solve_pipeline);
+                    pass.set_bind_group(0, &self.solve_bind_group, &[]);
+                    pass.set_scissor_rect(0, y0, self.config.width, y1 - y0);
+                    pass.draw(0..3, 0..1);
+                }
+                self.queue.submit(Some(enc.finish()));
+                self.device.poll(wgpu::Maintain::Wait);
+            }
             self.solved_key = Some(key);
         }
 

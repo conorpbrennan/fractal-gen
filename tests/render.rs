@@ -9,8 +9,8 @@ use fractal_gen::headless::{
     render_rg_tier, render_to_rgba, render_to_rgba_tier,
 };
 use fractal_gen::reference::{
-    expz_mu_hp, magnet_mu_hp, nova_mu_hp, sinz_mu_hp, smooth_and_de_direct, smooth_mu_hp,
-    ReferenceOrbit, Tier,
+    adaptive_max_iter, expz_mu_hp, magnet_mu_hp, nova_mu_hp, sinz_mu_hp, smooth_and_de_direct,
+    smooth_mu_hp, ReferenceOrbit, Tier,
 };
 use fractal_gen::renderer::RenderParams;
 use fractal_gen::series::SeriesApprox;
@@ -820,9 +820,10 @@ fn compare_sa(
         p_im,
         Formula::PowerMandelbrot,
     );
-    let n_skip = SeriesApprox::for_view(&orbit, p_re, p_im, scale, w, h, Formula::PowerMandelbrot)
-        .map(|s| s.n_skip)
-        .unwrap_or(0);
+    let n_skip =
+        SeriesApprox::for_view(&orbit, p_re, p_im, scale, w, h, Formula::PowerMandelbrot, 0.0, 0.0)
+            .map(|s| s.n_skip)
+            .unwrap_or(0);
 
     let bailout2 = (params.bailout * params.bailout) as f64;
     let gpu_sa = render_mu_tier_sa(w, h, view, params, Tier::Perturb);
@@ -996,7 +997,7 @@ fn series_approx_is_noop_when_too_shallow() {
         Formula::PowerMandelbrot,
     );
     assert_eq!(
-        SeriesApprox::for_view(&orbit, 2.0, 0.0, scale, w, h, Formula::PowerMandelbrot),
+        SeriesApprox::for_view(&orbit, 2.0, 0.0, scale, w, h, Formula::PowerMandelbrot, 0.0, 0.0),
         None,
         "expected SA to decline at ~30x"
     );
@@ -1644,6 +1645,64 @@ fn abs_family_renders_structure() {
 // ---------------------------------------------------------------------------
 // Tier 3 rational maps (FORMULAS.md): Nova + Magnet, direct-tier root-convergence.
 // ---------------------------------------------------------------------------
+
+#[test]
+#[ignore]
+fn diag_nova_scan_for_false_black() {
+    // DIAGNOSTIC (ignored by default): scan Nova centres at zoom 1e6 and report
+    // centres where the GPU perturbation kernel calls a pixel non-converged
+    // (black) while the oracle says it converges -> a perturbation glitch.
+    let (w, h) = (48u32, 48u32);
+    let scale = (3.5 / 1280.0) / 1.0e6;
+    let params = RenderParams {
+        max_iter: 800,
+        formula: Formula::Nova,
+        ..Default::default()
+    };
+    let bailout2 = (params.bailout * params.bailout) as f64;
+    const MU_SENTINEL_MIN: f32 = 0.5e30;
+    let _ = scale;
+    let centers = [(-1.40f64, 0.0f64), (-0.85, 0.30), (0.30, 0.55), (-0.30, 0.62)];
+    for &(cre, cim) in &centers {
+        for &zl in &[6.0f64, 7.0, 8.0, 9.0] {
+            let sc = (3.5 / 1280.0) / 10f64.powf(zl);
+            let view = ViewState::at(cre, cim, sc);
+            let gpu = render_mu_tier(w, h, &view, &params, Tier::Perturb);
+            let (mut oc, mut fb, mut root_bad, mut sub_bad) = (0usize, 0usize, 0usize, 0usize);
+            for py in (0..h).step_by(3) {
+                for px in (0..w).step_by(3) {
+                    let offx = px as f64 + 0.5 - 0.5 * w as f64;
+                    let offy = py as f64 + 0.5 - 0.5 * h as f64;
+                    let mut c = view.center.clone();
+                    c.add_f64(offx * sc, -offy * sc);
+                    let oracle = nova_mu_hp(&c, params.max_iter as usize, bailout2);
+                    let mu = gpu[(py * w + px) as usize];
+                    let gpu_black = mu >= MU_SENTINEL_MIN;
+                    if let Some(o) = oracle {
+                        oc += 1;
+                        if gpu_black {
+                            fb += 1;
+                            continue;
+                        }
+                        if (mu.floor() as i64) != (o.floor() as i64) {
+                            root_bad += 1;
+                        }
+                        let (sg, so) = (mu as f64 - mu.floor() as f64, o - o.floor());
+                        let d = (sg - so).abs();
+                        if d.min(1.0 - d) >= 0.1 {
+                            sub_bad += 1;
+                        }
+                    }
+                }
+            }
+            let pc = |x: usize| if oc > 0 { 100.0 * x as f64 / oc as f64 } else { 0.0 };
+            eprintln!(
+                "center=({cre:+.2},{cim:+.2}) zoom=1e{zl:.0}: oracle_conv={oc} false_black={:.1}% root_bad={:.1}% sub_bad={:.1}%",
+                pc(fb), pc(root_bad), pc(sub_bad)
+            );
+        }
+    }
+}
 
 #[test]
 fn nova_direct_matches_hp_oracle() {

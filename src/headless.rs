@@ -4,7 +4,7 @@
 //! (SPEC 14, golden-image tests).
 
 use crate::color::Palette;
-use crate::reference::{tier_for_zoom, ReferenceOrbit, Tier};
+use crate::reference::{select_tier, ReferenceOrbit, Tier};
 use crate::renderer::{
     build_shade_pipeline, build_solve_pipeline, create_lut, create_mu_texture, create_ref_buffer,
     lut_sampler, shade_bind_group, shade_bind_group_layout, solve_bind_group,
@@ -85,13 +85,15 @@ pub fn render_to_rgba(
     params: &RenderParams,
     palette: &Palette,
 ) -> Vec<u8> {
-    // Tier 3 rational maps have no perturbation kernel, so they stay on tier A at
-    // every zoom (FORMULAS.md Tier 3); every other formula follows zoom depth.
-    let tier = if params.formula.has_deep_zoom() {
-        tier_for_zoom(view.zoom_log10())
-    } else {
-        Tier::Direct
-    };
+    // Formula/power-aware tier pick: maps without a tier-B kernel stay on tier A,
+    // non-integer powers switch to tier B early (f32 direct is fuzzy for them),
+    // everything else follows zoom depth. See reference::select_tier.
+    let tier = select_tier(
+        params.formula,
+        view.zoom_log10(),
+        f64::from(params.p_re),
+        f64::from(params.p_im),
+    );
     render_to_rgba_tier(width, height, view, params, palette, tier)
 }
 
@@ -158,10 +160,21 @@ pub fn render_to_rgba_tier(
     // Tier C: compute series-approximation coefficients (integer p) so the GPU
     // can skip the near-uniform early iterations. None for shallow zoom or
     // fractional/complex p (plain tier B runs).
+    let ref_choice = crate::reference::select_reference(
+        &view.center,
+        view.scale.to_f64(),
+        width,
+        height,
+        params.max_iter as usize,
+        (params.bailout * params.bailout) as f64,
+        params.p_re as f64,
+        params.p_im as f64,
+        params.formula,
+    );
     let (ref_quads, pow_quads, sa) = match tier {
         Tier::Perturb => {
             let orbit = ReferenceOrbit::compute(
-                &view.center,
+                &ref_choice.point,
                 params.max_iter as usize,
                 params.p_re as f64,
                 params.p_im as f64,
@@ -175,6 +188,8 @@ pub fn render_to_rgba_tier(
                 width,
                 height,
                 params.formula,
+                ref_choice.center_off_re,
+                ref_choice.center_off_im,
             );
             (
                 orbit.as_df_quads(),
@@ -210,6 +225,7 @@ pub fn render_to_rgba_tier(
             tier,
             ref_len,
             sa.as_ref(),
+            [ref_choice.center_off_re, ref_choice.center_off_im],
         )),
     );
 
@@ -468,10 +484,21 @@ fn render_rg_tier_opt(
     });
     let mu_view = mu_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
+    let ref_choice = crate::reference::select_reference(
+        &view.center,
+        view.scale.to_f64(),
+        width,
+        height,
+        params.max_iter as usize,
+        (params.bailout * params.bailout) as f64,
+        params.p_re as f64,
+        params.p_im as f64,
+        params.formula,
+    );
     let (ref_quads, pow_quads, sa) = match tier {
         Tier::Perturb => {
             let orbit = ReferenceOrbit::compute(
-                &view.center,
+                &ref_choice.point,
                 params.max_iter as usize,
                 params.p_re as f64,
                 params.p_im as f64,
@@ -486,6 +513,8 @@ fn render_rg_tier_opt(
                     width,
                     height,
                     params.formula,
+                    ref_choice.center_off_re,
+                    ref_choice.center_off_im,
                 )
             } else {
                 None
@@ -524,6 +553,7 @@ fn render_rg_tier_opt(
             tier,
             ref_len,
             sa.as_ref(),
+            [ref_choice.center_off_re, ref_choice.center_off_im],
         )),
     );
 

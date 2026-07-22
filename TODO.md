@@ -3,6 +3,83 @@
 Carry-on notes after `/clear`. Full design is in `SPEC.md`; this file is the
 "where we are + what's next" summary.
 
+## Current status (2026-07-18) — at a glance
+
+**Tests: 114 unit + 35 headless GPU, all green.** Native `cargo test` +
+`cargo build --release` and `cargo build --release --target
+wasm32-unknown-unknown --lib` all clean. **Nothing is committed — the repo is
+not yet git-initialised; all work below is in the working tree.**
+
+**Done + verified headlessly:** M1-M8 (naive f32 -> perturbation double-float ->
+floatexp -> capability profiles + WASM build -> integer/complex/fractional
+powers -> series-approx tier C -> polish), the two verifiable deferred optionals
+(CPU-side floatexp `scale` to ~1e350, Pauldelbrot glitch sentinel + overlay
+count), 5 new cyclic colour builtins, a generative audio pad (pure synth
+tested), and **all 4 FORMULAS.md formula tiers**.
+
+**Formula catalogue (13 variants via the `Formula` enum, default = Mandelbrot):**
+- *Deep-zoom (tier A/B, oracle-validated):* PowerMandelbrot `z^p+c` (0, +tier-C
+  series approx for integer p), BurningShip (1), Tricorn (2), Celtic (3),
+  Buffalo (4), Heart (5), Perpendicular (6), Phoenix (7), Polynomial
+  `z^2+kz^3+c` (8).
+- *Direct-tier "gallery mode" (`has_deep_zoom()=false`, oracle-validated, no
+  deep zoom by design):* Nova/Newton (9), Magnet I (10), SinZ `c*sin z` (11),
+  ExpZ `c*exp z` (12).
+
+**The f32 rounding / "fuzziness" issue -- FIXED for deep zoom (M3/M4).** The
+naive tier-A path is pure f32 and goes fuzzy/rounded past ~1e5 zoom. That is the
+core-engine-on-float32 problem: it is FIXED by auto-switching to tier B, which
+iterates a small per-pixel delta in **double-float (2x f32 ~= 48-bit mantissa)**
+carrying a **floatexp** exponent, against a high-precision astro-float BigFloat
+CPU reference orbit. So the core deep-zoom math is no longer naive f32 --
+structure stays crisp to ~1e30 (double-float) and the range extends to ~1e350
+(floatexp). Two residuals, both deferred, neither a bug: (a) chaotic boundary
+pixels at *extreme* depth still exceed 48-bit double-float -> fix is
+triple-float; (b) a native GPU `f64` fast path is gated off because this iGPU
+reports `SHADER_F64=false` (needs a discrete GPU). Separately, M8
+distance-estimation shading removes boundary *aliasing* speckle (different axis;
+default on).
+
+**Moderate-zoom fractional/complex-power "fuzz" -- fundamental precision limit
+(2026-07-21, investigated + documented, not fixed).** Non-integer powers
+(e.g. p=2.1, p=2.01+0.19i) show scattered wrong pixels ("fuzz") at shallow/
+moderate zoom near the set boundary. A tier-A-vs-tier-B zoom sweep at a fixed
+centre proved this is NOT a tier or reference-choice problem: BOTH the direct
+(f32) and perturbation (double-float) tiers disagree with the exact BigFloat
+oracle by large, ~equal amounts at shallow zoom (worst ~480-730 at 10^1.6-2.4)
+and BOTH are crisp past ~10^3 (worst ~0.002). The cause is chaotic escape-time
+sensitivity of near-boundary pixels exceeding f32/double-float resolution over a
+wide view -- inherent, not a bug. A trial that (a) forced non-integer powers
+onto tier B early and (b) added Pauldelbrot/KF reference-point selection was
+REVERTED after the sweep, because it did not address the cause (a brute force
+over all in-view references for the wide p=2.1 view could not get below ~472).
+The real fix needs triple-float, multi-reference + glitch correction, or native
+f64 -- all deferred (see below). Workaround: zoom past ~10^3 for crisp
+fractional-power detail. `reference::select_reference` remains as an inert
+centre-returning stub (removable later); `Uniforms.ref_off_df` is a fixed 0.
+
+**Kept from that investigation (independent, genuine fixes):** (1) the
+interactive `render()` solve pass is now **banded** (adaptive band count in
+`width*height*max_iter`, each its own submit + `device.poll`) so a heavy tier-B
+frame no longer trips the Windows GPU watchdog (TDR) and loses the device -- the
+headless path already banded (M8); this extends it to the windowed app. (2) The
+debug overlay shows a live `center:` line (`HpComplex::to_f64_parts`).
+
+**What remains (none doable/verifiable headlessly on this box):**
+1. *Blocked on hardware/browser:* live in-browser WebGPU validation
+   (`web/BROWSER_TESTING.md` checklist ready; needs Chrome/Edge 113+); native
+   `f64` solve path (scaffold shipped, gated off, needs a discrete GPU); M5b
+   WebGL2 fallback (design-only, needs a browser).
+2. *Research-grade descoped:* tier-B deep zoom for the rational maps
+   (Nova/Magnet -- convergence orbits need a different perturbation
+   formulation); DE shading for the non-holomorphic kernels (abs-family,
+   Phoenix, polynomial, complex-p -- currently write `de=0`); triple-float for
+   extreme-depth boundary pixels; true per-iteration TDR state-machine chunking.
+3. *Housekeeping:* git init + logical per-milestone commits.
+
+Detailed per-milestone entries (with verification numbers, files changed, and
+descope rationale) follow below in the order they were completed.
+
 ## What this is
 
 GPU fractal explorer for `z -> z^p + c` (`p` complex), Rust + wgpu, targeting
@@ -15,7 +92,7 @@ Colour is decoupled from compute so palette cycling never recomputes.
 export PATH="$HOME/.cargo/bin:$PATH"     # rustc/cargo not on PATH by default
 cd /c/Users/cbrennan.AMERICAS/Workspace/fractal-gen
 
-cargo test                # 98 unit + 26 headless GPU tests (~60s; GPU oracle tests are slow)
+cargo test                # 114 unit + 35 headless GPU tests (~90s; GPU oracle tests are slow)
 cargo run --release       # windowed app + egui editor (desktop only, not headless)
 cargo run --release --bin snapshot [out.bmp]   # render one frame to BMP (no UI)
 

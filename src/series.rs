@@ -193,13 +193,19 @@ impl SeriesApprox {
         width: u32,
         height: u32,
         formula: Formula,
+        ref_off_re: f64,
+        ref_off_im: f64,
     ) -> Option<SeriesApprox> {
         if !formula.is_power() || p_im != 0.0 || p_re < 2.0 || p_re.fract() != 0.0 {
             return None;
         }
         let kp = p_re as u32;
-        // Max |dc| over the frame: half-diagonal in pixels times plane scale.
-        let r = 0.5 * (width as f64).hypot(height as f64) * scale;
+        // Max |dc| over the frame, measured from the reference point (which may
+        // sit off the view centre by `ref_off`, reference-point selection): a
+        // corner's dc is pixel_off + (centre - ref), so the region radius grows
+        // by |ref_off| along each axis.
+        let r = (0.5 * width as f64 * scale + ref_off_re.abs())
+            .hypot(0.5 * height as f64 * scale + ref_off_im.abs());
         // Past ~1e300 zoom the f64 `scale` underflows to 0 (the CPU scale is
         // floatexp, but SA coefficients are f64, good only to ~1e100 anyway):
         // decline rather than divide by a zero radius (SA is a no-op there).
@@ -435,11 +441,11 @@ mod tests {
         let orbit = orbit_at(0.325, 0.0, 4000, 2.5);
         let scale = (3.5 / 1280.0) / 1.0e8;
         assert_eq!(
-            SeriesApprox::for_view(&orbit, 2.5, 0.0, scale, 64, 64, Formula::PowerMandelbrot),
+            SeriesApprox::for_view(&orbit, 2.5, 0.0, scale, 64, 64, Formula::PowerMandelbrot, 0.0, 0.0),
             None
         );
         assert_eq!(
-            SeriesApprox::for_view(&orbit, 2.0, 0.15, scale, 64, 64, Formula::PowerMandelbrot),
+            SeriesApprox::for_view(&orbit, 2.0, 0.15, scale, 64, 64, Formula::PowerMandelbrot, 0.0, 0.0),
             None
         );
     }
@@ -465,7 +471,7 @@ mod tests {
             Formula::Polynomial,
         ] {
             assert_eq!(
-                SeriesApprox::for_view(&orbit, 2.0, 0.0, scale, 64, 64, f),
+                SeriesApprox::for_view(&orbit, 2.0, 0.0, scale, 64, 64, f, 0.0, 0.0),
                 None,
                 "{f:?} must decline SA"
             );
@@ -473,7 +479,7 @@ mod tests {
         // Sanity: the same holomorphic view DOES find a skip, so the gate above is
         // formula-driven, not a vacuously-shallow view.
         assert!(
-            SeriesApprox::for_view(&orbit, 2.0, 0.0, scale, 64, 64, Formula::PowerMandelbrot)
+            SeriesApprox::for_view(&orbit, 2.0, 0.0, scale, 64, 64, Formula::PowerMandelbrot, 0.0, 0.0)
                 .is_some(),
             "power map should skip at this depth"
         );

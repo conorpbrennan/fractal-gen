@@ -497,10 +497,11 @@ impl ReferenceOrbit {
     }
 }
 
-/// True when `p` is a real integer power `>= 2`, the only family with a
-/// deep-zoom (tier B) GPU kernel today (the cancellation-free binomial delta).
-/// Fractional/complex `p` must use the direct tier -- callers gate tier
-/// selection on this so non-integer `p` never silently runs the integer delta.
+/// True when `p` is a real integer power `>= 2`, which uses the cancellation-free
+/// binomial delta on tier B and the exact repeated-multiply (`cpow_int`) on the
+/// f32 direct tier. Non-integer `p` runs the `expm1`/`log1p` (tier B) or `cpow_c`
+/// (direct) closed forms instead; because the f32 `cpow_c` path is fuzzy,
+/// [`select_tier`] engages tier B for non-integer `p` at a much shallower zoom.
 pub fn is_integer_power(p_re: f64, p_im: f64) -> bool {
     integer_power_of(p_re, p_im).is_some()
 }
@@ -1143,6 +1144,61 @@ pub fn tier_for_zoom(zoom_log10: f64) -> Tier {
     }
 }
 
+
+/// A perturbation reference: the high-precision point the orbit is computed at
+/// (may be offset from the view centre) and that offset `center - ref_point` in
+/// plane units. The offset (`center_off_*`) is an exact `f64` at most the view
+/// half-extent; the shader adds it into each pixel's `dc` so deltas are measured
+/// from the reference, not the centre.
+pub struct RefChoice {
+    pub point: HpComplex,
+    pub center_off_re: f64,
+    pub center_off_im: f64,
+}
+
+/// The perturbation reference is the view centre. (A boundary-aware
+/// reference-point search was trialled to reduce moderate-zoom fractional-power
+/// "fuzz" but reverted: a zoom sweep showed that fuzz is a fundamental
+/// f32/double-float precision limit at shallow zoom -- BOTH the direct and
+/// perturbation tiers disagree with the exact oracle by ~equal, large amounts
+/// there and both are crisp past ~1000x -- so reference choice does not address
+/// it. The centre is an adequate reference for the deep-zoom regime where tier B
+/// is actually used. `center_off_*` stay 0 (the shader offset is inert).)
+pub fn select_reference(
+    center: &HpComplex,
+    scale: f64,
+    width: u32,
+    height: u32,
+    max_iter: usize,
+    bailout2: f64,
+    p_re: f64,
+    p_im: f64,
+    formula: Formula,
+) -> RefChoice {
+    let _ = (scale, width, height, max_iter, bailout2, p_re, p_im, formula);
+    RefChoice {
+        point: center.clone(),
+        center_off_re: 0.0,
+        center_off_im: 0.0,
+    }
+}
+
+/// Pick the solver tier for a full render. Maps with no perturbation kernel
+/// (the Tier 4 transcendental maps, [`Formula::has_deep_zoom`] false) always run
+/// on tier A; every other formula follows [`tier_for_zoom`] (direct f32 at
+/// shallow zoom, double-float perturbation at depth). `p_re`/`p_im` are accepted
+/// for a stable call signature but no longer influence the tier -- a trial that
+/// forced non-integer powers onto tier B early was reverted (see the note on
+/// [`select_reference`]).
+pub fn select_tier(formula: Formula, zoom_log10: f64, p_re: f64, p_im: f64) -> Tier {
+    let _ = (p_re, p_im);
+    if formula.has_deep_zoom() {
+        tier_for_zoom(zoom_log10)
+    } else {
+        Tier::Direct
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1522,6 +1578,7 @@ mod tests {
         assert_eq!(tier_for_zoom(TIER_B_ZOOM_LOG10), Tier::Perturb);
         assert_eq!(tier_for_zoom(30.0), Tier::Perturb);
     }
+
 
     #[test]
     fn orbit_uses_high_precision_center() {
